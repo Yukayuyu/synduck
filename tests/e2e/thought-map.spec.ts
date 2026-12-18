@@ -47,7 +47,7 @@ test('navigates provenance, branches without sending, and converges reviewed sou
   for (const title of ['讓對話更清楚', '讓操作更輕盈'])
     await atlas.getByRole('checkbox', { name: '選取思路：' + title, exact: true }).check();
   await expect(atlas.getByRole('button', { name: '匯流並繼續' })).toBeEnabled();
-  await page.screenshot({ path: '/workspace/synduck-thought-map.png' });
+  await page.screenshot({ path: 'test-results/thought-map.png' });
   await atlas.getByRole('button', { name: '匯流並繼續' }).click();
   const dialog = page.getByRole('dialog', { name: '讓思路在這裡交會' });
   await expect(dialog.getByRole('combobox')).toHaveCount(2);
@@ -88,9 +88,9 @@ test('navigates provenance, branches without sending, and converges reviewed sou
   expect(
     await page.locator('.board-header').evaluate((element) => element.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await page.screenshot({ path: '/workspace/synduck-thought-map-mobile.png' });
+  await page.screenshot({ path: 'test-results/thought-map-mobile.png' });
   await page.setViewportSize({ width: 1440, height: 950 });
-  await page.screenshot({ path: '/workspace/synduck-thought-map.png' });
+  await page.screenshot({ path: 'test-results/thought-map.png' });
   await atlas.getByRole('button', { name: '進入對話', exact: true }).click();
   await expect(atlas).toHaveCount(0);
   await page.getByRole('button', { name: '思路圖', exact: true }).click();
