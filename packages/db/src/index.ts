@@ -19,6 +19,7 @@ import {
   AnswerSchema,
   CreateExcerptSchema,
   CreateForksSchema,
+  CreateMergeSchema,
   ExternalOriginSchema,
   CreateReferenceSchema,
   ConversationSummarySchema,
@@ -691,6 +692,59 @@ export class Store {
       });
       this.structural(node.id, result.node.id, 'branch_from');
       return result;
+    });
+  }
+  mergeSources(input: z.input<typeof CreateMergeSchema>) {
+    const request = CreateMergeSchema.parse(input);
+    return this.transaction(() => {
+      const snapshot = this.snapshot();
+      const fingerprint = contentHash(
+        JSON.stringify({ title: request.title, sources: request.sources }),
+      );
+      const previous = snapshot.edges.find(
+        (edge) => edge.metadata.merge_request_id === request.request_id,
+      );
+      if (previous) {
+        if (previous.metadata.merge_fingerprint !== fingerprint)
+          throw new DomainError('request_conflict', '這次匯流請求已用於其他來源。', 409);
+        const node = snapshot.nodes.find((n) => n.id === previous.target_node_id)!;
+        const conversation = snapshot.conversations.find((c) => c.id === node.ref_id)!;
+        if (node.visibility === 'hidden')
+          throw new DomainError('deleted_node', '請先還原匯流對話。', 409);
+        return { node, conversation };
+      }
+      if (
+        new Set(request.sources.map((source) => source.source_block_id)).size !==
+        request.sources.length
+      )
+        throw new DomainError('duplicate_source', '請選擇不同的來源。');
+      for (const source of request.sources) {
+        const block = snapshot.blocks.find((b) => b.id === source.source_block_id);
+        const turn = snapshot.turns.find((t) => t.id === block?.turn_id);
+        if (turn && turn.status !== 'complete')
+          throw new DomainError('source_incomplete', '請等來源內容完成，再建立匯流。', 409);
+      }
+      const first = this.createExcerpt({ ...request.sources[0], branch: false });
+      for (const source of request.sources.slice(1))
+        this.addToCollection(first.excerpt.id, { ...source, branch: false });
+      const result = this.branchExcerpt(first.excerpt.id);
+      this.renameNode(first.node.id, `匯流 · ${request.title}`.slice(0, 160));
+      this.renameNode(result.node.id, request.title);
+      const edge = this.snapshot().edges.find(
+        (e) => e.target_node_id === result.node.id && e.type === 'branch_from',
+      )!;
+      this.saveEdge({
+        ...edge,
+        metadata: {
+          ...edge.metadata,
+          merge_request_id: request.request_id,
+          merge_fingerprint: fingerprint,
+        },
+      });
+      return {
+        node: this.snapshot().nodes.find((n) => n.id === result.node.id)!,
+        conversation: this.snapshot().conversations.find((c) => c.id === result.conversation.id)!,
+      };
     });
   }
   createForks(input: z.infer<typeof CreateForksSchema>) {

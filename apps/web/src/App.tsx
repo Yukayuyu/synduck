@@ -36,6 +36,8 @@ import { NoteDialog } from './NoteDialog';
 import { ExcerptMemoDialog } from './ExcerptMemoDialog';
 import { AppendExcerptDialog } from './AppendExcerptDialog';
 import { BrainstormDialog } from './BrainstormDialog';
+import { ThoughtMap } from './ThoughtMap';
+import { MergeDialog } from './MergeDialog';
 import { useApi, ApiError, streamAnswer, type ClientState } from './api';
 import { ContextMenu } from './ContextMenu';
 import { Canvas } from './Canvas';
@@ -176,6 +178,8 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     position?: { x: number; y: number };
     edit?: CanvasNode;
   } | null>(null);
+  const [thoughtMapOpen, setThoughtMapOpen] = useState(false);
+  const [mergeNodes, setMergeNodes] = useState<CanvasNode[] | null>(null);
   const [brainstormNode, setBrainstormNode] = useState<CanvasNode | null>(null);
   const [reveal, setReveal] = useState<{ ids: string[]; tick: number } | null>(null);
   const [lastDeleted, setLastDeleted] = useState<{
@@ -204,6 +208,8 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
       pendingViewport.current = null;
     }
     setPanel(null);
+    setThoughtMapOpen(false);
+    setMergeNodes(null);
     setModelDialog(false);
     setLocalDialog(false);
     setProjectDialog(false);
@@ -884,6 +890,18 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
           )}
         </div>
         <div className="board-menu">
+          <button
+            className="mode-pill thought-map-trigger"
+            aria-label="思路圖"
+            aria-pressed={thoughtMapOpen}
+            onClick={() => {
+              setThoughtMapOpen(!thoughtMapOpen);
+              setPanel(null);
+            }}
+          >
+            <Network size={15} />
+            <span>思路圖</span>
+          </button>
           <ConnectionsControl onOpen={() => setConnectionsDialog(true)} />
           <LocalControl
             onOpen={() => {
@@ -1307,6 +1325,47 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
             </>
           )}
         </section>
+      )}
+      {thoughtMapOpen && (
+        <ThoughtMap
+          state={state}
+          activeId={activeId}
+          running={runningConversations}
+          onClose={() => setThoughtMapOpen(false)}
+          onOpen={(node) => {
+            setThoughtMapOpen(false);
+            openOnCanvas(node);
+          }}
+          onMerge={setMergeNodes}
+          onExplore={(node) => {
+            setThoughtMapOpen(false);
+            setBrainstormNode(node);
+          }}
+          onFork={async (node, question) => {
+            const { branches } = await api<{ branches: { node: CanvasNode }[] }>('/forks', {
+              conversation_id: node.ref_id,
+              branches: [{ request_id: crypto.randomUUID(), mode: 'fork', prompt: question }],
+            });
+            await refresh();
+            setThoughtMapOpen(false);
+            openOnCanvas(branches[0].node);
+          }}
+        />
+      )}
+      {mergeNodes && (
+        <MergeDialog
+          state={state}
+          nodes={mergeNodes}
+          onClose={() => setMergeNodes(null)}
+          onCreated={async (node) => {
+            await refresh();
+            setMergeNodes(null);
+            setThoughtMapOpen(false);
+            setSelected([]);
+            invalidate();
+            openOnCanvas(node);
+          }}
+        />
       )}
       {lastDeleted && (
         <div className="canvas-undo" role="status">

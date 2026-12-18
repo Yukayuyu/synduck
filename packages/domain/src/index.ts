@@ -650,6 +650,17 @@ export const CreateExcerptSchema = z
     branch: z.boolean().default(false),
   })
   .strict();
+// A deliberate convergence of exact, reviewable source snapshots. No model call.
+export const CreateMergeSchema = z
+  .object({
+    request_id: z.string().uuid(),
+    title: z.string().trim().min(1).max(160),
+    sources: z
+      .array(CreateExcerptSchema.omit({ branch: true }))
+      .min(2)
+      .max(8),
+  })
+  .strict();
 export const CreateForksSchema = z
   .object({
     conversation_id: Id,

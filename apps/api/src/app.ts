@@ -5,6 +5,7 @@ import {
   CreateExcerptSchema,
   EditExcerptMemoSchema,
   CreateForksSchema,
+  CreateMergeSchema,
   CompileRequestSchema,
   DomainError,
   ViewportSchema,
@@ -232,6 +233,14 @@ export function createApp(
   app.post('/api/branches', async (request) =>
     store.branchExcerpt(z.object({ excerpt_id: Id }).strict().parse(request.body).excerpt_id),
   );
+  app.post('/api/merges', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
+    const input = CreateMergeSchema.parse(request.body);
+    const snapshot = store.snapshot();
+    const blocked = excludedSources(snapshot, snapshot.workspace.settings.excluded_node_ids);
+    if (input.sources.some((source) => blocked.blocks.has(source.source_block_id)))
+      throw new DomainError('excluded_source', '請先還原或取消排除來源，再建立匯流。', 409);
+    return store.mergeSources(input);
+  });
   app.post('/api/forks', async (request) => ({
     branches: store.createForks(CreateForksSchema.parse(request.body)),
   }));
