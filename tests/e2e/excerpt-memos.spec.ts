@@ -56,6 +56,7 @@ test('keeps editable memos on excerpts and collections, appends through the cont
   await page.goto('/');
   const source = page.locator('.react-flow__node[data-id="' + root.node.id + '"]');
   await source.locator('.card-title').click();
+  await expect(source.getByLabel('你的问题', { exact: true })).toBeFocused();
   const block = source.getByTestId('turn-human').getByTestId('content-block');
   await select(block, '第一段保留來源');
   await page

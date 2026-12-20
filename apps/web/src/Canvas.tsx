@@ -1122,7 +1122,11 @@ export function Canvas({
             onCreateAt(flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
         }}
         zoomOnDoubleClick={false}
-        onMoveStart={() => window.dispatchEvent(new Event('canvas-view-changed'))}
+        onMoveStart={(event) => {
+          // A pending auto-center may finish just after a touch selection.
+          // Only a user gesture should dismiss the selection toolbar.
+          if (event) window.dispatchEvent(new Event('canvas-view-changed'));
+        }}
         onNodeDragStop={(_e, node) => {
           if (node.type === 'trace')
             void api('/local/canvas', {
