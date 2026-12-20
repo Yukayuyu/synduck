@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useThreadPosition, type ThreadPosition } from './useThreadPosition';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -18,6 +19,7 @@ import {
   Copy,
 } from 'lucide-react';
 import {
+  networkStep,
   collectionSources,
   excerptMemo,
   referenceBlock,
@@ -31,6 +33,15 @@ import {
   type ExternalOrigin,
 } from '@acc/domain';
 import { threadStatus, type ClientState } from './api';
+import {
+  NetworkOptionsRow,
+  NetworkToggle,
+  NetworkPath,
+  NetworkProgress,
+  type NetworkOptions,
+  type ActiveNetwork,
+  type networkIndex,
+} from './Network';
 import { ConversationTools } from './ConversationTools';
 import { ReferenceText } from './ReferenceText';
 import { MessageText } from './MessageText';
@@ -53,6 +64,11 @@ export interface ForkDraft {
   prompt: string;
 }
 interface Props {
+  positions: Map<string, ThreadPosition>;
+  network: NetworkOptions;
+  rounds: ReturnType<typeof networkIndex>;
+  networkRun?: ActiveNetwork;
+  onNetworkCancel: () => void;
   active: boolean;
   inputReady: boolean;
   locked: boolean;
@@ -97,10 +113,15 @@ interface Props {
 }
 export function Focus(props: Props) {
   const { state, node, busy, draft, preview, highlight, active, locked } = props;
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { scrollRef, inputRef } = useThreadPosition(
+    node.id,
+    props.positions,
+    active && props.inputReady,
+    busy,
+    draft,
+    highlight,
+  );
   const optionsRef = useRef<HTMLDetailsElement>(null);
-  const wasGenerating = useRef(false);
   useEffect(() => {
     const closeOutside = (event: PointerEvent) => {
       if (!optionsRef.current?.contains(event.target as Node))
@@ -109,11 +130,6 @@ export function Focus(props: Props) {
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, []);
-  useLayoutEffect(() => {
-    // Focus only on explicit activation, once the node is measured and visible.
-    // React Flow initially mounts fresh nodes hidden, so autofocus is too early.
-    if (active && props.inputReady) inputRef.current?.focus({ preventScroll: true });
-  }, [active, props.inputReady, node.id]);
   const [selectionPosition, setSelectionPosition] = useState({ left: 0, top: 0 });
   const [selection, setSelection] = useState<SelectedText | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number } | null>(null);
@@ -133,7 +149,7 @@ export function Focus(props: Props) {
       ),
   );
   const addDraft = (mode: ForkDraft['mode'], prompt = '') => {
-    if (props.forkDrafts.length >= 8 || props.preparingForks) return;
+    if (props.forkDrafts.length >= 8 || props.preparingForks || props.network.count) return;
     const id = crypto.randomUUID();
     props.onForkDrafts([...props.forkDrafts, { id, mode, prompt }]);
     requestAnimationFrame(() => {
@@ -175,30 +191,6 @@ export function Focus(props: Props) {
   useEffect(() => {
     setSelection(null);
   }, [node.id]);
-  useEffect(() => {
-    if (!highlight) return;
-    const block = document.getElementById(`block-${highlight.blockId}`);
-    const scroll = scrollRef.current;
-    if (block && scroll) {
-      // Each input/output block has its own positioned container. Use viewport
-      // coordinates corrected for canvas zoom, rather than offsetParent offsets.
-      const bounds = scroll.getBoundingClientRect();
-      const scale = bounds.height / scroll.offsetHeight;
-      const target = block.querySelector('mark') || block;
-      if (scale > 0)
-        scroll.scrollTop += (target.getBoundingClientRect().top - bounds.top) / scale - 8;
-    }
-  }, [highlight]);
-  useEffect(() => {
-    const scroll = scrollRef.current;
-    if (
-      busy &&
-      scroll &&
-      (!wasGenerating.current || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120)
-    )
-      scroll.scrollTop = scroll.scrollHeight;
-    wasGenerating.current = busy;
-  }, [busy, draft]);
   useEffect(() => {
     const clear = () => setSelection(null);
     window.addEventListener('canvas-view-changed', clear);
@@ -675,6 +667,14 @@ export function Focus(props: Props) {
                 aria-label={`第 ${index + 1} 組問答`}
               >
                 {exchange.map((turn) => {
+                  const step = networkStep(turn.input_context_set_id);
+                  const path = step && turn.actor === 'assistant' && active && (
+                    <NetworkPath
+                      steps={props.rounds.get(step.request_id)}
+                      current={node.id}
+                      onOpen={props.onOpenNode}
+                    />
+                  );
                   const generating =
                     busy && (turn.id === pending?.retryTurnId || turn.status === 'streaming');
                   return (
@@ -683,6 +683,8 @@ export function Focus(props: Props) {
                       className={`turn ${turn.actor}`}
                       data-testid={`turn-${turn.actor}`}
                     >
+                      {step?.stage !== 'planning' && path}
+                      {turn.actor === 'system' && <div className="ai-prompt-label">AI 提問</div>}
                       <div className="turn-heading">
                         {turn.actor === 'human' && (
                           <span className="exchange-index">
@@ -764,14 +766,16 @@ export function Focus(props: Props) {
                       {turn.status === 'error' && !generating && (
                         <div className="generation-error" role="alert">
                           <p>{turn.error}</p>
-                          <button
-                            className="text-button"
-                            disabled={locked}
-                            onClick={() => props.onRetry(turn.id)}
-                          >
-                            <RotateCcw size={13} />
-                            使用原上下文重试
-                          </button>
+                          {!step && (
+                            <button
+                              className="text-button"
+                              disabled={locked}
+                              onClick={() => props.onRetry(turn.id)}
+                            >
+                              <RotateCcw size={13} />
+                              使用原上下文重试
+                            </button>
+                          )}
                         </div>
                       )}
                       {turn.status === 'streaming' && !busy && (
@@ -796,7 +800,8 @@ export function Focus(props: Props) {
                           <span className="sr-only">查看本轮上下文</span>
                         </button>
                       )}
-                      {forks.some((c) => c.fork_origin?.turn_id === turn.id) && (
+                      {step?.stage === 'planning' && path}
+                      {!step && forks.some((c) => c.fork_origin?.turn_id === turn.id) && (
                         <div className="thread-branches" aria-label="此处分支">
                           {forks
                             .filter((c) => c.fork_origin?.turn_id === turn.id)
@@ -850,6 +855,9 @@ export function Focus(props: Props) {
                 </section>
               )}
           </div>
+          {active && props.networkRun && (
+            <NetworkProgress run={props.networkRun} cancel={props.onNetworkCancel} />
+          )}
           {props.requestError && (
             <p className="generation-error" role="alert">
               {props.requestError}
@@ -863,7 +871,7 @@ export function Focus(props: Props) {
               onSubmit={(e) => {
                 e.preventDefault();
                 e.currentTarget.querySelector('details')?.removeAttribute('open');
-                props.onCompile();
+                if (!props.network.count) props.onCompile();
               }}
             >
               <div className="composer-heading">
@@ -907,7 +915,7 @@ export function Focus(props: Props) {
                     input.selectionStart === input.value.length &&
                     input.selectionEnd === input.value.length;
                   const match =
-                    atEnd && props.forkDrafts.length < 8
+                    atEnd && !props.network.count && props.forkDrafts.length < 8
                       ? /(?:^|\n)\/(fork|btw)(?:[ \t]+([^\n]*))?$/.exec(input.value)
                       : null;
                   if (match) {
@@ -981,6 +989,7 @@ export function Focus(props: Props) {
                   </div>
                 ))}
               </div>
+              <NetworkOptionsRow {...props.network} />
               <div className="composer-bottom">
                 <details className="fork-add">
                   <summary aria-label="添加分支问题" title="添加分支问题">
@@ -989,7 +998,11 @@ export function Focus(props: Props) {
                   <div className="fork-add-menu">
                     <button
                       type="button"
-                      disabled={props.forkDrafts.length >= 8 || props.preparingForks}
+                      disabled={
+                        props.forkDrafts.length >= 8 ||
+                        props.preparingForks ||
+                        !!props.network.count
+                      }
                       onClick={(event) => {
                         event.currentTarget.closest('details')?.removeAttribute('open');
                         addDraft('fork');
@@ -999,7 +1012,11 @@ export function Focus(props: Props) {
                     </button>
                     <button
                       type="button"
-                      disabled={props.forkDrafts.length >= 8 || props.preparingForks}
+                      disabled={
+                        props.forkDrafts.length >= 8 ||
+                        props.preparingForks ||
+                        !!props.network.count
+                      }
                       onClick={(event) => {
                         event.currentTarget.closest('details')?.removeAttribute('open');
                         addDraft('btw');
@@ -1052,6 +1069,7 @@ export function Focus(props: Props) {
                       disabled={
                         locked ||
                         props.preparingForks ||
+                        !!props.network.count ||
                         props.forkDrafts.length > 0 ||
                         !props.prompt.trim()
                       }
@@ -1061,6 +1079,9 @@ export function Focus(props: Props) {
                     </button>
                   </div>
                 </details>
+                {!preview && !props.forkDrafts.length && !busy && (
+                  <NetworkToggle {...props.network} />
+                )}
                 {props.forkDrafts.length ? (
                   <button
                     type="button"

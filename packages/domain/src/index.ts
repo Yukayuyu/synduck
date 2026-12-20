@@ -696,6 +696,40 @@ export const CompileRequestSchema = z
   })
   .strict();
 
+const networkId = z.string().uuid().toLowerCase();
+export const NetworkRequestSchema = CompileRequestSchema.extend({
+  request_id: networkId,
+  count: z.union([z.literal(2), z.literal(3)]),
+}).strict();
+
+// Each model call has its own sealed input. The shared request ID lets clients
+// reconstruct a round from persisted turns without relying on live stream events.
+export function networkStep(contextSetId?: string | null) {
+  const match = /^network-([0-9a-f-]{36})-(planning|branch-[0-2]|synthesis)$/.exec(
+    contextSetId ?? '',
+  );
+  if (!match || !networkId.safeParse(match[1]).success) return null;
+  const stage =
+    match[2] === 'planning' ? 'planning' : match[2] === 'synthesis' ? 'synthesis' : 'branch';
+  return { request_id: match[1], stage } as const;
+}
+
+export type NetworkEvent =
+  | { type: 'planning'; turn_id: string }
+  | {
+      type: 'branches';
+      branches: { node_id: string; conversation_id: string; title: string; prompt: string }[];
+    }
+  | {
+      type: 'branch';
+      node_id: string;
+      status: 'running' | 'complete' | 'error';
+      turn_id?: string;
+      message?: string;
+    }
+  | { type: 'synthesis' | 'complete'; node_id: string; conversation_id: string; turn_id: string }
+  | { type: 'error'; message: string; code: string };
+
 export class DomainError extends Error {
   constructor(
     public code: string,

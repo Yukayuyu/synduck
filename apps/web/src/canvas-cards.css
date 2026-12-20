@@ -1,0 +1,304 @@
+/* A card's accent describes its place in the conversation. Selection and
+   pending edits use the workspace accent independently of that role. */
+.canvas-first .conversation-board {
+  --board-shadow: 0 2px 5px #16332906, 0 9px 28px #16332908;
+  --fork: #7854a7;
+  --merge: #a05828;
+}
+.canvas-first[data-canvas-style='ink'] .conversation-board {
+  --board-shadow: 0 6px 24px #0002;
+  --fork: #ceb4ed;
+  --merge: #eeba91;
+}
+.canvas-first[data-canvas-style='paper'] .conversation-board {
+  --board-shadow: var(--node-shadow);
+}
+.canvas-first .conversation-board .react-flow__background-pattern {
+  opacity: 0.21;
+}
+.canvas-first .conversation-board .canvas-card {
+  --tone: var(--accent);
+  --tint: color-mix(in srgb, var(--tone) 10%, var(--surface));
+  box-shadow: var(--board-shadow);
+  border-radius: 18px;
+}
+.canvas-first .conversation-board .canvas-card.conversation {
+  padding: 0 0 12px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--tone) 15%, var(--stroke));
+}
+.canvas-first .conversation-board .canvas-card.conversation.branch {
+  --tone: var(--fork);
+  background: var(--surface);
+}
+.canvas-first
+  .conversation-board
+  .canvas-card.conversation:is([data-thread='synthesis'], [data-thread='merge']) {
+  --tone: var(--merge);
+}
+.canvas-first .conversation-board .canvas-card.excerpt {
+  --tone: var(--excerpt-ink);
+  border-radius: 14px;
+  background: var(--excerpt-surface);
+}
+.canvas-first .conversation-board .canvas-card.conversation.collapsed {
+  padding-bottom: 0;
+}
+.canvas-first .conversation-board .canvas-card.excluded {
+  border-style: dashed;
+}
+.canvas-first .conversation-board .canvas-card.active,
+.canvas-first .conversation-board .canvas-card.context-selected {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 17%, transparent),
+    0 9px 30px #132d2112;
+}
+.canvas-first .conversation-board .canvas-card.context-selected {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+}
+
+/* Keep the full header available as a drag handle. Titles, chat and fold
+   remain independent actions on both touch screens and pointer devices. */
+.canvas-first .conversation-board .card-eyebrow {
+  gap: 4px;
+  padding: 10px 12px 10px 16px;
+  min-height: 62px;
+  color: var(--muted-ink);
+}
+.canvas-first .conversation-board .conversation:not(.collapsed) .card-eyebrow {
+  border-bottom: 1px solid color-mix(in srgb, var(--stroke) 74%, transparent);
+  margin-bottom: 10px;
+}
+.canvas-first .conversation-board .canvas-card .node-kind {
+  color: var(--tone);
+  background: var(--tint);
+  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+}
+.canvas-first .conversation-board .excerpt .node-kind {
+  background: color-mix(in srgb, var(--excerpt-stroke) 30%, transparent);
+}
+.canvas-first .conversation-board .note .node-kind {
+  color: var(--note-ink);
+  background: color-mix(in srgb, var(--note-ink) 8%, transparent);
+}
+.canvas-first .conversation-board .card-caption {
+  flex: 1;
+  min-width: 0;
+  margin: 0 5px 0 7px;
+}
+.canvas-first .conversation-board .card-meta {
+  color: var(--tone);
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.canvas-first .conversation-board .card-meta span {
+  color: var(--muted-ink);
+  font-weight: 400;
+}
+.canvas-first .conversation-board .card-eyebrow .card-title {
+  width: 100%;
+  font-size: 15px;
+  line-height: 1.48;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 1;
+}
+.canvas-first .conversation-board .excerpt .card-eyebrow .card-title {
+  font-size: 13px;
+  -webkit-line-clamp: 2;
+}
+.canvas-first .conversation-board .card-eyebrow .card-title:hover {
+  color: var(--tone);
+}
+.canvas-first .conversation-board .card-eyebrow > button {
+  display: grid;
+  place-items: center;
+  color: var(--muted-ink);
+  margin: 0;
+  padding: 0;
+  width: 30px;
+  min-height: 30px;
+  flex-shrink: 0;
+  border-radius: 9px;
+}
+.canvas-first .conversation-board .card-eyebrow > .card-to-chat {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.canvas-first .conversation-board .card-eyebrow > button:hover {
+  color: var(--ink);
+  background: var(--input-surface);
+}
+.canvas-first .conversation-board .card-eyebrow > .card-to-chat:hover {
+  color: var(--surface);
+  background: var(--accent);
+}
+.canvas-first
+  .conversation-board
+  .canvas-card:not(:hover):not(:focus-within):not(.active)
+  .card-menu-button {
+  opacity: 1;
+}
+.canvas-first .conversation-board .card-eyebrow .thread-mode {
+  padding: 3px;
+  background: none;
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .canvas-first .conversation-board .card-eyebrow > button {
+    width: 38px;
+    min-height: 38px;
+  }
+}
+
+/* At a distance show an enlarged title and the latest saved response.
+   Preserve the original editor and its selection on the active card. */
+.canvas-first .conversation-board [data-overview='true'] .card-eyebrow {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 18px;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-eyebrow .node-kind {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-eyebrow > button {
+  width: 44px;
+  min-height: 44px;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-eyebrow svg {
+  width: 26px;
+  height: 26px;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-caption {
+  display: contents;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-meta {
+  font-size: 22px;
+  margin-right: auto;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-meta span {
+  display: none;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-eyebrow .card-title {
+  order: 1;
+  flex: 0 0 100%;
+  font-size: 28px;
+  line-height: 1.35;
+  -webkit-line-clamp: 2;
+}
+.canvas-first .conversation-board [data-overview='true'].excerpt .collection-count {
+  font-size: 22px;
+  margin-right: auto;
+}
+.canvas-first .conversation-board [data-overview='true'] .card-preview {
+  display: -webkit-box;
+  text-align: left;
+  font-size: 24px;
+  line-height: 1.55;
+  max-height: none;
+  word-break: break-word;
+  color: var(--ink);
+  margin: 14px 22px 20px;
+  width: calc(100% - 44px);
+  padding: 0;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.canvas-first .conversation-board .note[data-overview='true'] .card-preview {
+  color: var(--note-ink);
+}
+
+/* Keep connection endpoints distinct from resize handles. */
+.canvas-first .conversation-board .react-flow__handle {
+  background: var(--tone, var(--accent)) !important;
+  border: 1px solid var(--surface) !important;
+  width: 8px !important;
+  height: 8px !important;
+}
+.canvas-first .conversation-board .react-flow__handle.pick-source-handle {
+  background: #c39649 !important;
+}
+.canvas-first .conversation-board .react-flow__handle.fork-source-handle {
+  background: var(--fork) !important;
+}
+.canvas-first .conversation-board .card-resize-handle {
+  border-radius: 50%;
+  border-width: 1.5px;
+  box-shadow: 0 1px 3px #14241d20;
+}
+@media (hover: hover) and (pointer: fine) {
+  .canvas-first .conversation-board .react-flow__node:not(:hover) .card-resize-handle {
+    opacity: 0;
+  }
+}
+.canvas-first .conversation-board .card-resize-edge {
+  border-color: transparent;
+}
+.canvas-first .conversation-board .react-flow__edge-path {
+  stroke-linecap: round;
+}
+.canvas-first .conversation-board .react-flow__edge.selected .react-flow__edge-path {
+  stroke-width: 3px;
+}
+
+/* Single horizontal control strip with a 1:1 shortcut. */
+.canvas-first .conversation-board .react-flow__controls {
+  align-items: center;
+  margin: 0;
+  padding: 4px;
+  gap: 2px;
+  border-color: var(--stroke);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.canvas-first .conversation-board .react-flow__controls-button {
+  border: 0;
+  border-radius: 9px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 8px;
+}
+.canvas-first .conversation-board .react-flow__controls-button:hover {
+  background: var(--accent-soft);
+  fill: var(--accent);
+}
+.canvas-first .conversation-board .react-flow__controls-button svg {
+  max-width: 12px;
+  max-height: 12px;
+}
+.canvas-first .conversation-board .react-flow__controls-zoomout {
+  order: -2;
+}
+.canvas-first .conversation-board .board-zoom-level {
+  order: -1;
+  min-width: 46px;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.canvas-first .conversation-board .react-flow__minimap {
+  margin: 0;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.canvas-first .conversation-board .react-flow__minimap-mask {
+  opacity: 0.67;
+}
+@media (max-width: 850px) {
+  .canvas-first .conversation-board .board-zoom-level {
+    display: none;
+  }
+}

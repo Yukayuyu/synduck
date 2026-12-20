@@ -1,4 +1,4 @@
-import type { AppSnapshot, ContextPackage } from '@acc/domain';
+import type { AppSnapshot, ContextPackage, NetworkEvent } from '@acc/domain';
 import { createContext, useCallback, useContext } from 'react';
 
 export const CanvasApiContext = createContext<string | null>(null);
@@ -74,12 +74,13 @@ export async function api<T>(
   return data as T;
 }
 export async function streamAnswer(
-  path: '/send' | '/answer' | '/retry',
+  path: '/send' | '/answer' | '/retry' | '/network',
   body: object,
   onDraft: (text: string) => void,
   options: {
     signal?: AbortSignal;
     onStarted?: (event: GenerationStarted) => void;
+    onNetworkEvent?: (event: NetworkEvent) => void;
     canvasId?: string | null;
   } = {},
 ) {
@@ -118,6 +119,7 @@ export async function streamAnswer(
           message?: string;
           code?: string;
         };
+        if (path === '/network') options.onNetworkEvent?.(event as NetworkEvent);
         if (event.type === 'started') options.onStarted?.(event);
         if (event.type === 'draft') onDraft(event.text || '');
         if (event.type === 'error') throw new ApiError(event.message || '生成失败', event.code);

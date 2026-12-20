@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import {
   Plus,
+  LayoutGrid,
+  PanelLeft,
   Network,
   MessageSquare,
   X,
@@ -31,6 +33,10 @@ import {
   noteBlock,
   noteMetadata,
 } from '@acc/domain';
+import { ChatShell, StartChat, readMode, NEW_DRAFT, type ViewMode } from './Chat';
+import type { ThreadPosition } from './useThreadPosition';
+import { useNetwork } from './useNetwork';
+import type { Directions } from './Network';
 import { ReferenceDialog } from './ReferenceDialog';
 import { NoteDialog } from './NoteDialog';
 import { ExcerptMemoDialog } from './ExcerptMemoDialog';
@@ -86,7 +92,50 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
   }, [appearance]);
   const [state, setState] = useState<ClientState | null>(null);
   const [error, setError] = useState('');
-  const [activeId, setActiveId] = useState<string | null>(canvas.initialView?.activeId ?? null);
+  const fail = useCallback(
+    (error: unknown) => setError(error instanceof Error ? error.message : '操作失败'),
+    [],
+  );
+  const refreshSequence = useRef(0);
+  const appliedRefresh = useRef(0);
+  const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
+    const s = await api<ClientState>('/state');
+    if (sequence >= appliedRefresh.current) {
+      appliedRefresh.current = sequence;
+      setState(s);
+    }
+    return s;
+  }, [api]);
+  const [savedMode] = useState(() => readMode(canvas.id));
+  const [mode, setMode] = useState<ViewMode | undefined>(savedMode?.mode);
+  const [rail, setRail] = useState(() => !window.matchMedia('(max-width: 800px)').matches);
+  const [saving, setSaving] = useState(false);
+  const creating = useRef(false);
+  const positions = useRef(new Map<string, ThreadPosition>());
+  const network = useNetwork(canvas.id, state, refresh, fail);
+  const [activeId, setActiveId] = useState<string | null>(
+    canvas.initialView
+      ? canvas.initialView.activeId
+      : savedMode?.mode === 'chat'
+        ? savedMode.nodeId
+        : null,
+  );
+  const view = mode ?? (state?.nodes.some((n) => n.visibility !== 'hidden') ? 'canvas' : 'chat');
+  useEffect(() => {
+    if (!state) return;
+    if (!mode) setMode(view);
+    if (activeId && !state.nodes.some((n) => n.id === activeId && n.visibility !== 'hidden'))
+      setActiveId(null);
+    try {
+      localStorage.setItem(
+        'synduck-view:' + canvas.id,
+        JSON.stringify({ mode: view, nodeId: activeId }),
+      );
+    } catch {
+      /* The tab can still switch views without browser storage. */
+    }
+  }, [mode, state, view, canvas.id, activeId]);
   const [selected, setSelected] = useState<string[]>(canvas.initialView?.selected ?? []);
   const [initialDrafts] = useState(() => readDrafts(canvas.id));
   const [prompts, setPrompts] = useState<Record<string, string>>(initialDrafts.prompts);
@@ -108,8 +157,12 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
   const streamingTurns = state?.turns.filter((turn) => turn.status === 'streaming') || [];
   const streamingConversations = new Set(streamingTurns.map((turn) => turn.conversation_id));
   const streamingTurnIds = new Set(streamingTurns.map((turn) => turn.id));
-  const runningConversations = new Set([...Object.keys(jobs), ...streamingConversations]);
-  const busy = runningConversations.size > 0 || preparingForks.length > 0;
+  const runningConversations = new Set([
+    ...Object.keys(jobs),
+    ...streamingConversations,
+    ...(network.run?.members ?? []),
+  ]);
+  const busy = saving || runningConversations.size > 0 || preparingForks.length > 0;
   const [referenceDialog, setReferenceDialog] = useState(false);
   const [referencePosition, setReferencePosition] = useState<{ x: number; y: number }>();
   const dirty =
@@ -134,7 +187,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     canvas.onView(canvas.id, { activeId, selected, budget, viewport: localViewport.current });
   }, [canvas.id, canvas.onView, activeId, selected, budget]);
   const remoteGeneration = streamingTurns.some((turn) => !jobs[turn.conversation_id]);
-  const conversationBusy = (id: string) => !!jobsRef.current[id] || streamingConversations.has(id);
+  const conversationBusy = (id: string) => !!jobsRef.current[id] || runningConversations.has(id);
   const draftFor = (id: string) =>
     prompts[id] ??
     (state?.turns.some((t) => t.conversation_id === id)
@@ -227,17 +280,6 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
   activeRef.current = activeId;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const refreshSequence = useRef(0);
-  const appliedRefresh = useRef(0);
-  const refresh = useCallback(async () => {
-    const sequence = ++refreshSequence.current;
-    const s = await api<ClientState>('/state');
-    if (sequence >= appliedRefresh.current) {
-      appliedRefresh.current = sequence;
-      setState(s);
-    }
-    return s;
-  }, [api]);
   useEffect(() => {
     if (!canvas.visible) return;
     setAppearance(readAppearance());
@@ -250,10 +292,6 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     }, 1500);
     return () => clearInterval(timer);
   }, [remoteGeneration, refresh]);
-  const fail = useCallback(
-    (error: unknown) => setError(error instanceof Error ? error.message : '操作失败'),
-    [],
-  );
   const invalidate = useCallback(() => {
     compileVersion.current++;
     setPreview(null);
@@ -264,6 +302,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
   const prompt = draftFor(conversationId);
   const open = useCallback(
     (n: CanvasNode) => {
+      if (n.ref_type !== 'conversation') setMode('canvas');
       if (n.collapsed)
         void api('/nodes/' + encodeURIComponent(n.id), { collapsed: false }, 'PATCH')
           .then(refresh)
@@ -276,6 +315,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     [invalidate, refresh, fail],
   );
   const moveTo = useCallback((id: string) => {
+    setReveal(null);
     setLocate({ id, tick: Date.now() });
   }, []);
   const openOnCanvas = useCallback(
@@ -565,6 +605,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
           position: noteDialog?.position ?? viewCenter(),
         });
         await refresh();
+        setMode('canvas');
         moveTo(result.node.id);
       }
       setNoteDialog(null);
@@ -761,6 +802,92 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
       }
     }
   };
+  const startNetwork = (node: CanvasNode, text: string, count: Directions) => {
+    const references = selected;
+    void network.start({
+      node,
+      prompt: text,
+      count,
+      selected: references,
+      budget,
+      accepted() {
+        setPrompts((previous) => ({ ...previous, [node.ref_id]: '' }));
+        setRequestErrors((previous) => ({
+          ...previous,
+          [node.ref_id]: { message: '', contextSetId: null },
+        }));
+        if (activeRef.current === node.id && selectedRef.current === references) setSelected([]);
+      },
+      completed(target, group) {
+        if (activeRef.current !== node.id) return;
+        open(target);
+        setLocate(null);
+        setReveal({ ids: group, tick: Date.now() });
+      },
+    });
+  };
+  const openChat = (node: CanvasNode) => {
+    if (node.id !== activeId || node.collapsed) open(node);
+    setPanel(null);
+    setThoughtMapOpen(false);
+    setMode('chat');
+  };
+  const begin = async (send: boolean, toCanvas = false) => {
+    if (creating.current) return;
+    creating.current = true;
+    setSaving(true);
+    const text = prompts[NEW_DRAFT] ?? '';
+    const editor = document.querySelector<HTMLTextAreaElement>('.first-question textarea');
+    const count = network.options(NEW_DRAFT, false).count;
+    try {
+      const { node } = await api<{ node: CanvasNode }>('/conversations', {
+        title: UNTITLED_CONVERSATION,
+      });
+      await refresh();
+      if (editor && !send) {
+        const { selectionStart, selectionEnd, selectionDirection } = editor;
+        positions.current.set(node.id, {
+          reading: { top: 0 },
+          highlight: null,
+          editor: { id: 'prompt-' + node.id, selectionStart, selectionEnd, selectionDirection },
+        });
+      }
+      setPrompts((previous) => ({ ...previous, [NEW_DRAFT]: '', [node.ref_id]: text }));
+      if (count) network.options(node.ref_id, false).onChange(count);
+      open(node);
+      moveTo(node.id);
+      if (toCanvas) setMode('canvas');
+      if (send && count) startNetwork(node, text, count);
+      else if (send)
+        void generate(node.ref_id, undefined, true, { prompt: text, nodeId: node.id, selected });
+    } catch (error) {
+      fail(error);
+    } finally {
+      creating.current = false;
+      setSaving(false);
+    }
+  };
+  const showCanvas = () => {
+    if (view === 'canvas') return;
+    if (!conversationId && (prompts[NEW_DRAFT] || network.options(NEW_DRAFT, false).count)) {
+      void begin(false, true);
+      return;
+    }
+    setPanel(null);
+    setMode('canvas');
+    if (active) {
+      const group = [...network.rounds.values()]
+        .reverse()
+        .find((steps) => steps.some((s) => s.node.id === active.id));
+      if (group && group.length > 1) {
+        setLocate(null);
+        setReveal({ ids: group.map((s) => s.node.id), tick: Date.now() });
+      } else moveTo(active.id);
+    } else {
+      setLocate(null);
+      setReveal(null);
+    }
+  };
   const sendForks = async (node: CanvasNode) => {
     if (preparingRef.current.has(node.ref_id)) return;
     const drafts = forkDrafts[node.ref_id] ?? [];
@@ -816,6 +943,10 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     }
   };
   const cancel = async (targetConversation: string) => {
+    if (network.run?.members.includes(targetConversation)) {
+      network.cancel();
+      return;
+    }
     const job = jobsRef.current[targetConversation];
     const turnId =
       job?.turnId ||
@@ -835,7 +966,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     return (
       <div className="loading-screen">
         <Network size={32} />
-        <h1>Context Canvas</h1>
+        <h1>Synduck</h1>
         {error ? (
           <>
             <p role="alert">{error}</p>
@@ -857,9 +988,102 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
         )}
       </div>
     );
+  const renderFocus = (node: CanvasNode, ready: boolean) => {
+    const options = network.options(
+      node.ref_id,
+      conversationBusy(node.ref_id) || preparingForks.includes(node.ref_id),
+    );
+    return (
+      <Focus
+        key={node.id}
+        positions={positions.current}
+        network={options}
+        networkRun={network.run?.members.includes(node.ref_id) ? network.run : undefined}
+        onNetworkCancel={network.cancel}
+        rounds={network.rounds}
+        state={state}
+        node={node}
+        active={node.id === activeId && canvas.visible}
+        inputReady={ready}
+        locked={conversationBusy(node.ref_id)}
+        prompt={draftFor(node.ref_id)}
+        forkDrafts={forkDrafts[node.ref_id] ?? []}
+        preparingForks={preparingForks.includes(node.ref_id)}
+        onForkDrafts={(drafts) => {
+          setForkDrafts((previous) => ({ ...previous, [node.ref_id]: drafts }));
+        }}
+        onSendForks={() => void sendForks(node)}
+        onError={fail}
+        onAppendExcerpt={setAppendSelection}
+        onEditMemo={setMemoDialog}
+        onRemoveSource={(id) => void removeSource(node.ref_id, id)}
+        onOpenNode={openOnCanvas}
+        budget={budget}
+        preview={node.id === activeId ? preview : null}
+        busy={conversationBusy(node.ref_id)}
+        draft={jobs[node.ref_id]?.text || ''}
+        pendingInput={jobs[node.ref_id] || null}
+        requestError={
+          state.turns.some(
+            (turn) =>
+              turn.conversation_id === node.ref_id &&
+              turn.input_context_set_id === requestErrors[node.ref_id]?.contextSetId &&
+              turn.status === 'error' &&
+              turn.error === requestErrors[node.ref_id]?.message,
+          )
+            ? ''
+            : requestErrors[node.ref_id]?.message || ''
+        }
+        onCancel={() => void cancel(node.ref_id)}
+        highlight={node.id === activeId ? highlight : null}
+        onOpen={() => {
+          open(node);
+          moveTo(node.id);
+        }}
+        onClose={() => {
+          setActiveId(null);
+          invalidate();
+        }}
+        onPrompt={(value) => {
+          setPrompts((p) => ({ ...p, [node.ref_id]: value }));
+          invalidate();
+        }}
+        onBudget={(value) => {
+          setBudget(value);
+          invalidate();
+        }}
+        onCompile={() => void compile()}
+        onSend={() => void generate(node.ref_id)}
+        onSendDirect={() =>
+          options.count
+            ? startNetwork(node, draftFor(node.ref_id), options.count)
+            : void generate(node.ref_id, undefined, true)
+        }
+        onExcerpt={(s, b) => void excerpt(s, b)}
+        onBrainstormSelection={(s) => void brainstormSelection(s)}
+        onBranch={(e) => void branch(e)}
+        onSource={source}
+        onReference={canvas.onReference}
+        onExternalSource={canvas.onSourceJump}
+        referenceSelected={selected.includes(node.id)}
+        onSelectReference={() => select(node.id)}
+        onAskReference={() => askAbout(node)}
+        onInspect={(pkg) => {
+          setInspected({ pkg, historical: true });
+          setPanel('context');
+        }}
+        onRetry={(id) => void generate(node.ref_id, id)}
+      />
+    );
+  };
+  const openImport = () => {
+    setReferencePosition(undefined);
+    setReferenceDialog(true);
+  };
   return (
     <div
       className="app-shell canvas-first"
+      data-view={view}
       data-canvas-style={appearance}
       onKeyDown={(event) => {
         // The browser owns text editing, shortcuts and IME candidate keys.
@@ -874,21 +1098,65 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
     >
       <header className="board-header">
         <div className="board-identity">
-          <Network size={20} />
-          <strong>
-            context<span>canvas</span>
-          </strong>
+          {view === 'chat' && (
+            <button
+              className="rail-toggle"
+              title="對話列表"
+              aria-label="開關對話列表"
+              aria-expanded={rail}
+              onClick={() => setRail(!rail)}
+            >
+              <PanelLeft size={18} />
+            </button>
+          )}
+          <img src="/icon.svg" width="30" height="30" alt="" />
+          <strong>Synduck</strong>
           <span className="board-divider" />
           {canvas.switcher}
           {busy && (
             <span className="output-status generation-count" role="status">
               <LoaderCircle className="spin" size={12} />
-              {runningConversations.size
-                ? `${runningConversations.size} 段回答生成中`
-                : '正在准备分支'}
+              {network.run
+                ? '網狀思考中'
+                : runningConversations.size
+                  ? `${runningConversations.size} 段回答生成中`
+                  : '正在准备分支'}
             </span>
           )}
         </div>
+        <nav className="view-switch" aria-label="檢視模式">
+          <button
+            aria-label="對話模式"
+            aria-pressed={view === 'chat'}
+            onClick={() => {
+              if (view === 'chat') return;
+              const node =
+                active?.ref_type === 'conversation'
+                  ? active
+                  : state.nodes.find(
+                      (n) => n.ref_type === 'conversation' && n.visibility !== 'hidden',
+                    );
+              if (node) openChat(node);
+              else {
+                setActiveId(null);
+                setMode('chat');
+                setPanel(null);
+              }
+            }}
+          >
+            <MessageSquare size={15} />
+            對話
+          </button>
+          <button
+            aria-label="畫布模式"
+            aria-pressed={view === 'canvas'}
+            disabled={saving}
+            onClick={showCanvas}
+          >
+            <LayoutGrid size={15} />
+            畫布
+          </button>
+        </nav>
         <div className="board-menu">
           <button
             className="mode-pill thought-map-trigger"
@@ -919,7 +1187,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
             }
           />
           <button
-            className="mode-pill"
+            className="mode-pill model-trigger"
             aria-label="模型與登入"
             disabled={busy || canvas.globalBusy}
             onClick={() => setModelDialog(true)}
@@ -975,264 +1243,240 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
         />
       )}
 
-      <main className="canvas-stage" aria-label="思考畫布">
-        <ReactFlowProvider key={canvasEpoch}>
-          <Canvas
-            state={state}
-            onResize={async (id, patch) => {
-              await api('/nodes/' + encodeURIComponent(id), patch, 'PATCH');
-              await refresh();
-            }}
-            initialViewport={localViewport.current}
-            activeNode={activeId}
-            selected={selected}
-            locate={locate}
-            reveal={reveal}
-            tool={tool}
-            traceEpoch={traceEpoch}
-            onTraceCount={setTraceCount}
-            onOpenTrace={setTraceId}
-            locked={cardActionBusy}
-            busyNodeIds={state.nodes.filter(nodeBusy).map((node) => node.id)}
-            onDelete={requestDelete}
-            onRename={(node) => {
-              setRenameTarget(node);
-              setRenameTitle(node.title);
-            }}
-            onSummarize={(node) => void summarize(node.ref_id)}
-            onEditMemo={(node) => {
-              const e = state.excerpts.find((e) => e.id === node.ref_id);
-              if (e) setMemoDialog(e);
-            }}
-            onNoteAt={(position) => setNoteDialog({ position })}
-            onEditNote={(node) => setNoteDialog({ edit: node })}
-            onAskNote={askAbout}
-            onBrainstorm={setBrainstormNode}
-            onGraphChanged={async () => {
-              await refresh();
-              invalidate();
-            }}
-            summarizing={summarizing}
-            onBranch={(node) => {
-              const excerpt = state.excerpts.find((e) => e.id === node.ref_id);
-              if (excerpt) void branch(excerpt);
-            }}
-            onSource={(node) => {
-              const excerpt = state.excerpts.find((e) => e.id === node.ref_id);
-              if (excerpt) source(excerpt);
-            }}
-            onTrash={() => {
-              setTrashTarget(null);
-              setTrashOpen(true);
-            }}
-            onError={fail}
-            onFold={(node) => {
-              void api(
-                '/nodes/' + encodeURIComponent(node.id),
-                { collapsed: !node.collapsed },
-                'PATCH',
-              )
-                .then(refresh)
-                .catch(fail);
-            }}
-            onOpen={openOnCanvas}
-            onSelect={select}
-            onControl={control}
-            onCreateAt={(position) => {
-              void create(position);
-            }}
-            onImportAt={(position) => {
-              setReferencePosition(position);
-              setReferenceDialog(true);
-            }}
-            onMove={(id, x, y) => {
-              void api(`/nodes/${id}`, { x, y }, 'PATCH')
-                .then(() => refresh())
-                .catch(fail);
-            }}
-            onViewport={(v) => {
-              localViewport.current = v;
-              canvas.onView(canvas.id, { activeId, selected, budget, viewport: v });
-              pendingViewport.current = v;
-              if (viewportTimer.current) clearTimeout(viewportTimer.current);
-              viewportTimer.current = setTimeout(() => {
-                pendingViewport.current = null;
-                void api('/workspace', { viewport: v }, 'PATCH').catch(fail);
-              }, 350);
-            }}
-            renderContent={(node, ready) => (
-              <Focus
-                state={state}
-                node={node}
-                active={node.id === activeId && canvas.visible}
-                inputReady={ready}
-                locked={conversationBusy(node.ref_id)}
-                prompt={draftFor(node.ref_id)}
-                forkDrafts={forkDrafts[node.ref_id] ?? []}
-                preparingForks={preparingForks.includes(node.ref_id)}
-                onForkDrafts={(drafts) => {
-                  setForkDrafts((previous) => ({ ...previous, [node.ref_id]: drafts }));
-                }}
-                onSendForks={() => void sendForks(node)}
-                onError={fail}
-                onAppendExcerpt={setAppendSelection}
-                onEditMemo={setMemoDialog}
-                onRemoveSource={(id) => void removeSource(node.ref_id, id)}
-                onOpenNode={openOnCanvas}
-                budget={budget}
-                preview={node.id === activeId ? preview : null}
-                busy={conversationBusy(node.ref_id)}
-                draft={jobs[node.ref_id]?.text || ''}
-                pendingInput={jobs[node.ref_id] || null}
-                requestError={
-                  state.turns.some(
-                    (turn) =>
-                      turn.conversation_id === node.ref_id &&
-                      turn.input_context_set_id === requestErrors[node.ref_id]?.contextSetId &&
-                      turn.status === 'error' &&
-                      turn.error === requestErrors[node.ref_id]?.message,
-                  )
-                    ? ''
-                    : requestErrors[node.ref_id]?.message || ''
-                }
-                onCancel={() => void cancel(node.ref_id)}
-                highlight={node.id === activeId ? highlight : null}
-                onOpen={() => {
-                  open(node);
-                  moveTo(node.id);
-                }}
-                onClose={() => {
-                  setActiveId(null);
-                  invalidate();
-                }}
-                onPrompt={(value) => {
-                  setPrompts((p) => ({ ...p, [node.ref_id]: value }));
-                  invalidate();
-                }}
-                onBudget={(value) => {
-                  setBudget(value);
-                  invalidate();
-                }}
-                onCompile={() => void compile()}
-                onSend={() => void generate(node.ref_id)}
-                onSendDirect={() => void generate(node.ref_id, undefined, true)}
-                onExcerpt={(s, b) => void excerpt(s, b)}
-                onBrainstormSelection={(s) => void brainstormSelection(s)}
-                onBranch={(e) => void branch(e)}
-                onSource={source}
-                onReference={canvas.onReference}
-                onExternalSource={canvas.onSourceJump}
-                referenceSelected={selected.includes(node.id)}
-                onSelectReference={() => select(node.id)}
-                onAskReference={() => askAbout(node)}
-                onInspect={(pkg) => {
-                  setInspected({ pkg, historical: true });
-                  setPanel('context');
-                }}
-                onRetry={(id) => void generate(node.ref_id, id)}
-              />
-            )}
-          />
-        </ReactFlowProvider>
-        {!state.nodes.some((n) => n.visibility !== 'hidden') && !traceCount && (
-          <div className="board-empty">
-            <span className="empty-symbol">
-              <Network size={30} strokeWidth={1.4} />
-            </span>
-            <button
-              className="primary"
-              aria-label="開始第一段對話"
-              title="開始第一段對話"
-              onClick={() => void create()}
-            >
-              <Plus size={18} />
-            </button>
-          </div>
-        )}
-      </main>
-      <nav className="canvas-tools" aria-label="工作區分頁">
-        <button
-          className="desktop-tool"
-          title="選取工具"
-          aria-label="選取工具"
-          aria-pressed={tool === 'select'}
-          onClick={() => setTool('select')}
-        >
-          <MousePointer2 size={18} />
-        </button>
-        <button
-          className="desktop-tool"
-          title="平移工具"
-          aria-label="平移工具"
-          aria-pressed={tool === 'hand'}
-          onClick={() => setTool('hand')}
-        >
-          <Hand size={18} />
-        </button>
-        <span className="tool-divider desktop-tool" />
-        <button
-          className="new-canvas-conversation"
-          aria-label="新建对话"
-          title="新建对话"
-          onClick={() => void create()}
-        >
-          <Plus size={18} />
-          <span className="sr-only">提問</span>
-        </button>
-        <button aria-label="新增筆記" title="新增筆記" onClick={() => setNoteDialog({})}>
-          <StickyNote size={18} />
-        </button>
-        <span className="tool-divider" />
-        <button
-          aria-label="匯入參考"
-          title="匯入文件或貼上文字"
-          onClick={() => {
-            setReferencePosition(undefined);
-            setReferenceDialog(true);
+      {view === 'chat' ? (
+        <ChatShell
+          state={state}
+          active={active}
+          expanded={rail}
+          onToggle={() => setRail(!rail)}
+          running={runningConversations}
+          onOpen={openChat}
+          onNew={() => {
+            if (!active) {
+              void begin(false);
+              return;
+            }
+            setActiveId(null);
+            setSelected([]);
+            setPanel(null);
+            invalidate();
           }}
-        >
-          <FilePlus2 size={18} />
-          <span className="sr-only">參考</span>
-        </button>
-        <button
-          aria-label="畫布"
-          aria-pressed={panel === null}
-          title="回到畫布"
-          onClick={() => setPanel(null)}
-        >
-          <Network size={18} />
-          <span className="sr-only">畫布</span>
-        </button>
-        <button
-          aria-label="對話"
-          aria-pressed={panel === 'conversations'}
-          title="對話列表"
-          onClick={() => setPanel(panel === 'conversations' ? null : 'conversations')}
-        >
-          <MessageSquare size={18} />
-          <span className="sr-only">對話</span>
-        </button>
-        <button
-          aria-label="上下文"
-          aria-pressed={panel === 'context'}
-          title="上下文檢查器"
-          onClick={() => setPanel(panel === 'context' ? null : 'context')}
-        >
-          <ScanLine size={18} />
-          <span className="sr-only">上下文</span>
-          {selected.length > 0 && <span className="tool-badge">{selected.length}</span>}
-        </button>
-        <button
-          aria-label="回收桶"
-          title="回收桶"
-          onClick={() => {
+          onMap={() => setThoughtMapOpen(true)}
+          onNote={() => setNoteDialog({})}
+          onImport={openImport}
+          onTrash={() => {
             setTrashTarget(null);
             setTrashOpen(true);
           }}
+          onContext={() => setPanel(panel === 'context' ? null : 'context')}
+          selected={selected}
+          onCanvas={showCanvas}
         >
-          <Trash2 size={18} />
-        </button>
-      </nav>
+          {active?.ref_type === 'conversation' ? (
+            renderFocus(active, true)
+          ) : (
+            <StartChat
+              prompt={prompts[NEW_DRAFT] ?? ''}
+              onPrompt={(text) => setPrompts((prev) => ({ ...prev, [NEW_DRAFT]: text }))}
+              onSend={() => void begin(true)}
+              onImport={openImport}
+              saving={saving}
+              network={network.options(NEW_DRAFT, saving)}
+            />
+          )}
+        </ChatShell>
+      ) : (
+        <>
+          <main className="canvas-stage" aria-label="思考畫布">
+            <ReactFlowProvider key={canvasEpoch}>
+              <Canvas
+                state={state}
+                onChat={openChat}
+                onResize={async (id, patch) => {
+                  await api('/nodes/' + encodeURIComponent(id), patch, 'PATCH');
+                  await refresh();
+                }}
+                initialViewport={localViewport.current}
+                activeNode={activeId}
+                selected={selected}
+                locate={locate}
+                reveal={reveal}
+                tool={tool}
+                traceEpoch={traceEpoch}
+                onTraceCount={setTraceCount}
+                onOpenTrace={setTraceId}
+                locked={cardActionBusy}
+                busyNodeIds={state.nodes.filter(nodeBusy).map((node) => node.id)}
+                onDelete={requestDelete}
+                onRename={(node) => {
+                  setRenameTarget(node);
+                  setRenameTitle(node.title);
+                }}
+                onSummarize={(node) => void summarize(node.ref_id)}
+                onEditMemo={(node) => {
+                  const e = state.excerpts.find((e) => e.id === node.ref_id);
+                  if (e) setMemoDialog(e);
+                }}
+                onNoteAt={(position) => setNoteDialog({ position })}
+                onEditNote={(node) => setNoteDialog({ edit: node })}
+                onAskNote={askAbout}
+                onBrainstorm={setBrainstormNode}
+                onGraphChanged={async () => {
+                  await refresh();
+                  invalidate();
+                }}
+                summarizing={summarizing}
+                onBranch={(node) => {
+                  const excerpt = state.excerpts.find((e) => e.id === node.ref_id);
+                  if (excerpt) void branch(excerpt);
+                }}
+                onSource={(node) => {
+                  const excerpt = state.excerpts.find((e) => e.id === node.ref_id);
+                  if (excerpt) source(excerpt);
+                }}
+                onTrash={() => {
+                  setTrashTarget(null);
+                  setTrashOpen(true);
+                }}
+                onError={fail}
+                onFold={(node) => {
+                  void api(
+                    '/nodes/' + encodeURIComponent(node.id),
+                    { collapsed: !node.collapsed },
+                    'PATCH',
+                  )
+                    .then(refresh)
+                    .catch(fail);
+                }}
+                onOpen={openOnCanvas}
+                onSelect={select}
+                onControl={control}
+                onCreateAt={(position) => {
+                  void create(position);
+                }}
+                onImportAt={(position) => {
+                  setReferencePosition(position);
+                  setReferenceDialog(true);
+                }}
+                onMove={(id, x, y) => {
+                  void api(`/nodes/${id}`, { x, y }, 'PATCH')
+                    .then(() => refresh())
+                    .catch(fail);
+                }}
+                onViewport={(v) => {
+                  localViewport.current = v;
+                  canvas.onView(canvas.id, { activeId, selected, budget, viewport: v });
+                  pendingViewport.current = v;
+                  if (viewportTimer.current) clearTimeout(viewportTimer.current);
+                  viewportTimer.current = setTimeout(() => {
+                    pendingViewport.current = null;
+                    void api('/workspace', { viewport: v }, 'PATCH').catch(fail);
+                  }, 350);
+                }}
+                renderContent={renderFocus}
+              />
+            </ReactFlowProvider>
+            {!state.nodes.some((n) => n.visibility !== 'hidden') && !traceCount && (
+              <div className="board-empty">
+                <span className="empty-symbol">
+                  <Network size={30} strokeWidth={1.4} />
+                </span>
+                <button
+                  className="primary"
+                  aria-label="開始第一段對話"
+                  title="開始第一段對話"
+                  onClick={() => void create()}
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+            )}
+          </main>
+          <nav className="canvas-tools" aria-label="工作區分頁">
+            <button
+              className="desktop-tool"
+              title="選取工具"
+              aria-label="選取工具"
+              aria-pressed={tool === 'select'}
+              onClick={() => setTool('select')}
+            >
+              <MousePointer2 size={18} />
+            </button>
+            <button
+              className="desktop-tool"
+              title="平移工具"
+              aria-label="平移工具"
+              aria-pressed={tool === 'hand'}
+              onClick={() => setTool('hand')}
+            >
+              <Hand size={18} />
+            </button>
+            <span className="tool-divider desktop-tool" />
+            <button
+              className="new-canvas-conversation"
+              aria-label="新建对话"
+              title="新建对话"
+              onClick={() => void create()}
+            >
+              <Plus size={18} />
+              <span className="sr-only">提問</span>
+            </button>
+            <button aria-label="新增筆記" title="新增筆記" onClick={() => setNoteDialog({})}>
+              <StickyNote size={18} />
+            </button>
+            <span className="tool-divider" />
+            <button
+              aria-label="匯入參考"
+              title="匯入文件或貼上文字"
+              onClick={() => {
+                setReferencePosition(undefined);
+                setReferenceDialog(true);
+              }}
+            >
+              <FilePlus2 size={18} />
+              <span className="sr-only">參考</span>
+            </button>
+            <button
+              aria-label="畫布"
+              aria-pressed={panel === null}
+              title="回到畫布"
+              onClick={() => setPanel(null)}
+            >
+              <Network size={18} />
+              <span className="sr-only">畫布</span>
+            </button>
+            <button
+              aria-label="對話"
+              aria-pressed={panel === 'conversations'}
+              title="對話列表"
+              onClick={() => setPanel(panel === 'conversations' ? null : 'conversations')}
+            >
+              <MessageSquare size={18} />
+              <span className="sr-only">對話</span>
+            </button>
+            <button
+              aria-label="上下文"
+              aria-pressed={panel === 'context'}
+              title="上下文檢查器"
+              onClick={() => setPanel(panel === 'context' ? null : 'context')}
+            >
+              <ScanLine size={18} />
+              <span className="sr-only">上下文</span>
+              {selected.length > 0 && <span className="tool-badge">{selected.length}</span>}
+            </button>
+            <button
+              aria-label="回收桶"
+              title="回收桶"
+              onClick={() => {
+                setTrashTarget(null);
+                setTrashOpen(true);
+              }}
+            >
+              <Trash2 size={18} />
+            </button>
+          </nav>
+        </>
+      )}
       {panel && (
         <section
           className={`board-drawer ${panel}`}
@@ -1331,9 +1575,11 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
           state={state}
           activeId={activeId}
           running={runningConversations}
+          onChat={openChat}
           onClose={() => setThoughtMapOpen(false)}
           onOpen={(node) => {
             setThoughtMapOpen(false);
+            setMode('canvas');
             openOnCanvas(node);
           }}
           onMerge={setMergeNodes}
@@ -1527,6 +1773,8 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
             await refresh();
             setBrainstormNode(null);
             setActiveId(null);
+            setMode('canvas');
+            setLocate(null);
             setReveal({ ids: [brainstormNode.id, ...nodes.map((n) => n.id)], tick: Date.now() });
           }}
         />
@@ -1632,6 +1880,8 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
             setHighlight(null);
             setLocate(null);
             await refresh();
+            positions.current.clear();
+            setMode('canvas');
             setCanvasEpoch((epoch) => epoch + 1);
             setProjectDialog(false);
             canvas.onCatalogChange();
@@ -1655,6 +1905,7 @@ export default function App({ canvas }: { canvas: CanvasSession }) {
             });
             setTraceEpoch((epoch) => epoch + 1);
             const trace = traces.find((trace) => trace.task_id === id);
+            if (trace) setMode('canvas');
             if (trace) setLocate({ id: 'trace:' + id, tick: Date.now() });
           }}
           onClose={() => {

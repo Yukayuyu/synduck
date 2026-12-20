@@ -23,6 +23,7 @@ import {
   BrainstormRequestSchema,
   AcceptIdeasSchema,
   brainstormPrompt,
+  networkStep,
   sourceNodeForTurn,
   type CanvasNode,
 } from '@acc/domain';
@@ -46,6 +47,7 @@ import type { LocalExecutor } from '../../../packages/local-runtime/src/executor
 import packageJson from '../../../package.json';
 import { parseReference } from './references';
 import { CanvasRegistry } from './canvases';
+import { registerNetwork } from './network';
 
 export function createApp(
   primaryStore: Store,
@@ -375,6 +377,7 @@ export function createApp(
   app.post('/api/compile', async (request) =>
     compileInput(CompileRequestSchema.parse(request.body)),
   );
+  registerNetwork(app, canvases, provider, liveAnswers, compileInput);
   const streamGeneration = async (
     turn: Turn,
     pkg: ContextPackage,
@@ -684,6 +687,8 @@ export function createApp(
       const turn = s.turns.find((t) => t.id === turn_id);
       if (!turn || turn.actor !== 'assistant' || turn.status !== 'error')
         throw new DomainError('invalid_retry', '只能重试失败的回答。', 409);
+      if (networkStep(turn.input_context_set_id))
+        throw new DomainError('invalid_retry', '網狀思考已結束。請重新提問以使用最新上下文。', 409);
       if (
         s.turns.some(
           (t) =>

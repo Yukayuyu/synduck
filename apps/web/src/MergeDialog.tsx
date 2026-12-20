@@ -1,7 +1,14 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { GitMerge, X, ArrowRight } from 'lucide-react';
 import { type CanvasNode, type ContentBlock } from '@acc/domain';
 import { useApi, type ClientState } from './api';
+
+const labels = {
+  human: '你的提問',
+  assistant: 'AI 回答',
+  system: 'AI 提問',
+  tool: '工具結果',
+};
 
 export function MergeDialog({
   state,
@@ -15,18 +22,32 @@ export function MergeDialog({
   onCreated: (node: CanvasNode) => Promise<void>;
 }) {
   const api = useApi();
-  const choices = nodes.map((node) => {
-    const turns = state.turns.filter(
-      (t) => t.conversation_id === node.ref_id && t.status === 'complete',
-    );
-    const blocks = turns.flatMap((turn) =>
-      state.blocks.filter((b) => b.turn_id === turn.id && b.text_content?.trim()),
-    );
-    const assistant = blocks.filter(
-      (b) => turns.find((t) => t.id === b.turn_id)?.actor === 'assistant',
-    );
-    return { node, blocks, initial: (assistant.at(-1) ?? blocks.at(-1))?.id ?? '' };
-  });
+  const choices = useMemo(() => {
+    const blocks = new Map<string, ContentBlock[]>();
+    for (const block of state.blocks) {
+      if (!block.turn_id || !block.text_content?.trim()) continue;
+      if (!blocks.has(block.turn_id)) blocks.set(block.turn_id, []);
+      blocks.get(block.turn_id)!.push(block);
+    }
+    return nodes.map((node) => {
+      const excluded = state.workspace.settings.excluded_node_ids.includes(node.id);
+      const hidden = !state.nodes.some((n) => n.id === node.id && n.visibility !== 'hidden');
+      const entries =
+        hidden || excluded
+          ? []
+          : state.turns
+              .filter((t) => t.conversation_id === node.ref_id && t.status === 'complete')
+              .sort((a, b) => a.sequence - b.sequence)
+              .flatMap((turn) =>
+                (blocks.get(turn.id) ?? [])
+                  .sort((a, b) => a.ordinal - b.ordinal)
+                  .map((block) => ({ block, actor: turn.actor, sequence: turn.sequence })),
+              );
+      const latest = entries.findLast((e) => e.actor === 'assistant') ?? entries.at(-1);
+      const reason = excluded ? '已從上下文排除' : hidden ? '來源已刪除' : '尚無已完成內容';
+      return { node, entries, reason, initial: latest?.block.id ?? '' };
+    });
+  }, [state, nodes]);
   const [sources, setSources] = useState(() =>
     Object.fromEntries(choices.map((c) => [c.node.id, c.initial])),
   );
@@ -34,9 +55,12 @@ export function MergeDialog({
   const [requestId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const selected = choices.map((c) => c.blocks.find((b) => b.id === sources[c.node.id]));
+  const selected = choices.map(
+    (c) => c.entries.find((e) => e.block.id === sources[c.node.id])?.block,
+  );
+  const ready = Boolean(title.trim()) && selected.every(Boolean);
   const submit = async () => {
-    if (busy || !title.trim() || selected.some((b) => !b)) return;
+    if (busy || !ready) return;
     setBusy(true);
     setError('');
     try {
@@ -64,14 +88,14 @@ export function MergeDialog({
   return (
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
       <section
-        className="modal thought-merge"
+        className="modal thought-merge nokey"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="merge-title"
+        aria-label="讓思路在這裡交會"
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && !event.nativeEvent.isComposing && !busy) {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
             event.stopPropagation();
-            onClose();
+            if (!busy) onClose();
           }
         }}
         onClick={(e) => e.stopPropagation()}
@@ -79,11 +103,10 @@ export function MergeDialog({
         <button className="modal-close" aria-label="關閉匯流" disabled={busy} onClick={onClose}>
           <X size={18} />
         </button>
-        <span className="thought-kicker">CONVERGE</span>
-        <h2 id="merge-title">
-          <GitMerge size={22} /> 讓思路在這裡交會
+        <h2>
+          <GitMerge size={20} /> 確認匯流來源
         </h2>
-        <p>每條思路選一段原文，帶入新的對話。原對話保持獨立，來源隨時可回看。</p>
+        <p>從 {choices.length} 條思路各選一段原文。新對話會保留來源連結。</p>
         <label className="thought-title-field">
           新對話名稱
           <input
@@ -95,39 +118,37 @@ export function MergeDialog({
           />
         </label>
         <div className="thought-source-list">
-          {choices.map(({ node, blocks }) => (
+          {choices.map(({ node, entries, reason }, index) => (
             <section key={node.id}>
               <label>
-                <strong>{node.title}</strong>
+                <strong>
+                  <span>{index + 1}</span>
+                  {node.title}
+                </strong>
                 <select
                   aria-label={'匯流來源：' + node.title}
                   value={sources[node.id]}
-                  disabled={busy}
+                  disabled={busy || !entries.length}
                   onChange={(e) => setSources({ ...sources, [node.id]: e.target.value })}
                 >
-                  {!blocks.length && <option value="">尚無已完成的內容</option>}
-                  {blocks.map((b, index) => (
-                    <option key={b.id} value={b.id}>
-                      {index + 1} · {b.text_content!.slice(0, 64)}
+                  {!entries.length && <option value="">{reason}</option>}
+                  {entries.map(({ block, actor, sequence }) => (
+                    <option key={block.id} value={block.id}>
+                      {sequence} · {labels[actor]} · {block.text_content!.slice(0, 64)}
                     </option>
                   ))}
                 </select>
               </label>
-              <blockquote>
-                {blocks.find((b) => b.id === sources[node.id])?.text_content ??
-                  '請先完成這條對話，再加入匯流。'}
+              <blockquote tabIndex={0}>
+                {selected[index]?.text_content ?? '這條思路沒有可用的原文，請返回重選。'}
               </blockquote>
             </section>
           ))}
         </div>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <small>只帶入以上原文；建立後可預覽上下文。此操作不呼叫模型。</small>
-          <button
-            className="primary"
-            disabled={busy || !title.trim() || selected.some((b) => !b)}
-            onClick={() => void submit()}
-          >
+          <small>建立後可預覽上下文，送出時才呼叫模型。</small>
+          <button className="primary" disabled={busy || !ready} onClick={() => void submit()}>
             {busy ? '正在匯流…' : '建立匯流對話'}
             <ArrowRight size={16} />
           </button>

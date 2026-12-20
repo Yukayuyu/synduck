@@ -37,7 +37,8 @@ test('creates and renames canvases, preserves separate drafts through switching/
     '第二张·设计草稿',
   );
   await expect(page.locator('.react-flow__node')).toHaveCount(0);
-  await page.getByRole('button', { name: '開始第一段對話', exact: true }).click();
+  await page.getByRole('button', { name: '新對話', exact: true }).click();
+  await expect(page.locator('.chat-page .focus-panel')).toBeVisible();
   const secondInput = page.getByLabel('你的问题', { exact: true });
   await secondInput.fill('第二份独立草稿。');
   await switchTo(page, originalName);
@@ -63,7 +64,10 @@ test('creates and renames canvases, preserves separate drafts through switching/
   await expect(page.getByRole('button', { name: '切换画布', exact: true })).toContainText(
     '设计项目·已改名',
   );
-  await page.getByRole('button', { name: '對話', exact: true }).click();
+  await expect(page.getByRole('button', { name: '對話模式' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await page
     .getByRole('navigation', { name: '对话列表' })
     .getByRole('button', { name: '新對話', exact: true })

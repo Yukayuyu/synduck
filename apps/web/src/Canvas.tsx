@@ -13,6 +13,7 @@ import {
   ReactFlow,
   Background,
   Controls,
+  ControlButton,
   MiniMap,
   Handle,
   Position,
@@ -43,6 +44,9 @@ import {
   Copy,
   RotateCcw,
   GitBranch,
+  GitMerge,
+  MessagesSquare,
+  Waypoints,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -58,6 +62,7 @@ import {
   collectionSources,
   noteBlock,
   noteMetadata,
+  networkStep,
   LINK_TYPES,
   type CanvasNode,
 } from '@acc/domain';
@@ -66,6 +71,18 @@ import { useApi, type ClientState } from './api';
 import { TraceCardContent, type CanvasTrace } from './TaskTrace';
 import { ContextMenu, type MenuAction } from './ContextMenu';
 import '@xyflow/react/dist/style.css';
+import './canvas-cards.css';
+
+const threadLabels = {
+  main: '主線',
+  fork: '分支',
+  btw: '順手問',
+  merge: '匯流',
+  planning: 'AI 拆題',
+  branch: 'AI 分支',
+  synthesis: 'AI 綜合',
+};
+type ThreadKind = keyof typeof threadLabels;
 
 type CardData = {
   title: string;
@@ -84,10 +101,11 @@ type CardData = {
   excluded: boolean;
   node: CanvasNode;
   onOpen: () => void;
+  onChat?: () => void;
   onMenu: (event: MouseEvent) => void;
   sources: SourceAnchor[];
   onFold: () => void;
-  mode: string;
+  mode: ThreadKind;
   sourceCount: number;
   busy: boolean;
   onResize: (size: ResizeParams) => void;
@@ -101,58 +119,58 @@ const CardContentContext = createContext<(node: CanvasNode, ready: boolean) => R
   () => null,
 );
 
+function cardBadge(data: CardData) {
+  if (data.note === 'idea') return { Icon: Lightbulb, label: '延伸方向' };
+  if (data.note) return { Icon: StickyNote, label: '筆記' };
+  if (data.reference) return { Icon: FileText, label: '參考文件' };
+  if (data.sourceCount > 1) return { Icon: GitMerge, label: '匯流摘錄' };
+  if (data.type === 'excerpt') return { Icon: Quote, label: '摘录' };
+  if (data.mode === 'planning') return { Icon: Waypoints, label: threadLabels.planning };
+  if (data.mode === 'merge' || data.mode === 'synthesis')
+    return { Icon: GitMerge, label: threadLabels[data.mode] };
+  if (data.branch) return { Icon: GitBranch, label: '分支对话' };
+  return { Icon: MessageSquare, label: '对话' };
+}
+
 function Card({ data, width, height, selected }: NodeProps<CardNode>) {
-  const zoom = useStore((s) => s.transform[2]);
+  // Only switch the reading view. A zoom gesture must never unmount an editor.
+  const overview = useStore((s) => s.transform[2] < 0.66);
   const renderContent = useContext(CardContentContext);
   const card = useRef<HTMLElement>(null);
   const [resizing, setResizing] = useState(false);
+  const thread = data.type === 'conversation';
+  const { Icon, label } = cardBadge(data);
   return (
     <>
       <article
         ref={card}
         data-manual-size={resizing || data.node.size_mode === 'manual'}
+        data-overview={overview && !(data.active && (resizing || data.node.size_mode === 'manual'))}
+        data-thread={thread ? data.mode : undefined}
         className={`canvas-card ${data.reference ? 'reference' : ''} ${data.note ? `note note-${data.noteColor} ${data.note}` : ''} ${data.linking ? 'link-target' : ''} ${data.branch ? 'branch' : ''} ${data.type} ${data.node.collapsed ? 'collapsed' : ''} ${data.active ? 'active' : ''} ${data.context ? 'context-selected' : ''} ${data.excluded ? 'excluded' : ''}`}
       >
         <Handle type="target" position={Position.Left} />
         <div className="card-eyebrow">
-          <span
-            className="node-kind"
-            aria-label={
-              data.note === 'idea'
-                ? '延伸方向'
-                : data.note
-                  ? '筆記'
-                  : data.reference
-                    ? '參考文件'
-                    : data.type === 'excerpt'
-                      ? '摘录'
-                      : data.branch
-                        ? '分支对话'
-                        : '对话'
-            }
-          >
-            {data.note === 'idea' ? (
-              <Lightbulb size={15} />
-            ) : data.note ? (
-              <StickyNote size={15} />
-            ) : data.reference ? (
-              <FileText size={15} />
-            ) : data.type === 'excerpt' ? (
-              <Quote size={15} />
-            ) : data.branch ? (
-              <GitBranch size={15} />
-            ) : (
-              <MessageSquare size={15} />
-            )}
+          <span className="node-kind" aria-label={label}>
+            <Icon size={17} />
           </span>
-          <button
-            className={`card-title nodrag ${data.note === 'note' ? 'note-title' : ''}`}
-            aria-label={data.title}
-            onClick={data.onOpen}
-          >
-            {data.displayTitle}
-          </button>
-          {data.type === 'conversation' && data.busy && (
+          <div className="card-caption">
+            {thread && (
+              <div className="card-meta">
+                {threadLabels[data.mode]}
+                {data.count > 0 && <span> · {data.count} 則訊息</span>}
+              </div>
+            )}
+            <button
+              className={`card-title nodrag ${data.note === 'note' ? 'note-title' : ''}`}
+              aria-label={data.title}
+              title={data.title}
+              onClick={data.onOpen}
+            >
+              {data.displayTitle}
+            </button>
+          </div>
+          {thread && data.busy && (
             <span className="thread-mode" role="status" aria-label="生成中" title="生成中">
               <LoaderCircle className="spin" size={13} />
             </span>
@@ -162,10 +180,21 @@ function Card({ data, width, height, selected }: NodeProps<CardNode>) {
           )}
           {data.pinned && <Pin size={13} aria-label="已固定" />}
           {data.excluded && <Ban size={13} aria-label="已排除" />}
-          {data.type === 'conversation' && (
+          {thread && data.onChat && (
+            <button
+              className="card-to-chat nodrag nopan nokey"
+              aria-label={'在對話模式開啟：' + data.title}
+              title="在對話模式開啟"
+              onClick={data.onChat}
+            >
+              <MessagesSquare size={16} />
+            </button>
+          )}
+          {thread && (
             <button
               className="fold-thread nodrag"
               aria-label={data.node.collapsed ? '展开对话' : '折叠对话'}
+              title={data.node.collapsed ? '展開對話' : '摺疊對話'}
               onClick={data.onFold}
             >
               {data.node.collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
@@ -180,17 +209,18 @@ function Card({ data, width, height, selected }: NodeProps<CardNode>) {
             <MoreHorizontal size={17} />
           </button>
         </div>
-        {!data.node.collapsed && (data.active || zoom > 0.45) ? (
+        {!data.node.collapsed && (data.active || !overview) ? (
           <div className="card-content nodrag nopan nowheel nokey">
             {renderContent(data.node, Boolean(width && height))}
           </div>
         ) : (
-          !data.node.collapsed && <p className="card-preview">{data.preview}</p>
-        )}
-        {zoom > 0.55 && data.type !== 'excerpt' && data.count > 0 && (
-          <div className="card-footer">
-            <span>{data.count} 条消息</span>
-          </div>
+          !data.node.collapsed &&
+          data.preview &&
+          data.type !== 'excerpt' && (
+            <button className="card-preview nodrag" onClick={data.onOpen}>
+              {data.preview}
+            </button>
+          )
         )}
         <Handle type="source" position={Position.Right} />
         {!data.node.collapsed && data.sources.length > 0 && (
@@ -230,6 +260,26 @@ function TraceCard({ data }: NodeProps<TraceNode>) {
   );
 }
 const nodeTypes = { card: Card, trace: TraceCard };
+const boardLabels = {
+  'controls.zoomIn.ariaLabel': '放大畫布',
+  'controls.zoomOut.ariaLabel': '縮小畫布',
+  'controls.fitView.ariaLabel': '顯示全部卡片',
+};
+
+function ZoomLevel() {
+  const zoom = useStore((s) => Math.round(s.transform[2] * 100));
+  const { zoomTo } = useReactFlow();
+  return (
+    <ControlButton
+      className="board-zoom-level"
+      title="回到 100%"
+      aria-label={`畫布縮放 ${zoom}%，回到 100%`}
+      onClick={() => void zoomTo(1, { duration: 200 })}
+    >
+      {zoom}%
+    </ControlButton>
+  );
+}
 
 interface Props {
   state: ClientState;
@@ -240,6 +290,7 @@ interface Props {
   // Show a group of cards at once, e.g. a brainstorm source with its new ideas.
   reveal: { ids: string[]; tick: number } | null;
   onOpen: (node: CanvasNode) => void;
+  onChat?: (node: CanvasNode) => void;
   onSelect: (id: string) => void;
   onControl: (id: string, action: 'pin' | 'unpin' | 'exclude' | 'restore') => void;
   onMove: (id: string, x: number, y: number) => void;
@@ -304,6 +355,7 @@ export function Canvas({
   locate,
   reveal,
   onOpen,
+  onChat,
   onSelect,
   onControl,
   onMove,
@@ -413,6 +465,9 @@ export function Canvas({
   const flow = useReactFlow();
   const foldHandler = useRef(onFold);
   foldHandler.current = onFold;
+  const chatHandler = useRef(onChat);
+  chatHandler.current = onChat;
+  const canChat = !!onChat;
   const resizeHandler = useRef(onResize);
   resizeHandler.current = onResize;
   const busyKey = busyNodeIds.join(',');
@@ -466,6 +521,29 @@ export function Canvas({
     }
     return result;
   }, [state.blocks, state.turns, state.excerpts, state.nodes, state.conversations]);
+  const threads = useMemo(() => {
+    const merged = new Set(
+      state.excerpts.filter((e) => (e.collection_source_ids?.length ?? 0) > 1).map((e) => e.id),
+    );
+    const details = new Map<string, { count: number; branch: boolean; mode: ThreadKind }>();
+    for (const conversation of state.conversations) {
+      const excerpt = conversation.branch_origin_excerpt_id;
+      const mode =
+        conversation.fork_origin?.mode ??
+        (!excerpt ? 'main' : merged.has(excerpt) ? 'merge' : 'fork');
+      details.set(conversation.id, { count: 0, branch: mode !== 'main', mode });
+    }
+    // A thread can be continued after a network run. Its origin is stable, even
+    // when another network round subsequently starts from that same thread.
+    for (const turn of state.turns) {
+      const detail = details.get(turn.conversation_id);
+      if (!detail) continue;
+      detail.count++;
+      const step = networkStep(turn.input_context_set_id);
+      if (step && (step.stage !== 'planning' || detail.mode === 'main')) detail.mode = step.stage;
+    }
+    return details;
+  }, [state.conversations, state.excerpts, state.turns]);
   const mapped = useMemo<CardNode[]>(
     () =>
       state.nodes
@@ -500,16 +578,8 @@ export function Canvas({
             note: noteMetadata(noteBlock(state, n))?.kind ?? null,
             noteColor: noteMetadata(noteBlock(state, n))?.color ?? 'plain',
             linking: !!linkFrom && linkFrom !== n.id,
-            branch:
-              !!state.conversations.find((c) => c.id === n.ref_id)?.branch_origin_excerpt_id ||
-              !!state.conversations.find((c) => c.id === n.ref_id)?.fork_origin,
-            mode:
-              state.conversations.find((c) => c.id === n.ref_id)?.fork_origin?.mode === 'btw'
-                ? '顺手问'
-                : state.conversations.find((c) => c.id === n.ref_id)?.fork_origin ||
-                    state.conversations.find((c) => c.id === n.ref_id)?.branch_origin_excerpt_id
-                  ? '分支'
-                  : '主线',
+            branch: threads.get(n.ref_id)?.branch ?? false,
+            mode: threads.get(n.ref_id)?.mode ?? 'main',
             busy: busyIds.has(n.id),
             sourceCount:
               n.ref_type === 'excerpt'
@@ -517,6 +587,7 @@ export function Canvas({
                 : 0,
             sources: anchors.get(n.id) ?? noAnchors,
             onFold: () => foldHandler.current(n),
+            onChat: canChat && !linkFrom ? () => chatHandler.current?.(n) : undefined,
             onResize: (size) => resizeCard(n.id, size),
             preview:
               n.ref_type === 'excerpt'
@@ -524,7 +595,7 @@ export function Canvas({
                 : (referenceBlock(state, n)?.text_content?.slice(0, 240) ??
                   noteBlock(state, n)?.text_content?.slice(0, 240) ??
                   n.representation.summary),
-            count: state.turns.filter((t) => t.conversation_id === n.ref_id).length,
+            count: threads.get(n.ref_id)?.count ?? 0,
             active: activeNode === n.id,
             context: selected.includes(n.id),
             pinned: state.workspace.settings.pinned_node_ids.includes(n.id),
@@ -542,6 +613,8 @@ export function Canvas({
       openCardMenu,
       collectionOwner,
       anchors,
+      threads,
+      canChat,
       busyIds,
       linkFrom,
       pickLinkTarget,
@@ -636,24 +709,31 @@ export function Canvas({
     if (lastLocated.current === key) return;
     const node = latest.current.nodes.find((n) => n.id === locate.id);
     if (node) {
-      lastLocated.current = key;
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      const measured = flow.getNode(node.id)?.measured;
-      const nodeWidth = measured?.width || (node.ref_type === 'excerpt' ? 280 : 420);
-      const nodeHeight =
-        node.ref_type === 'excerpt'
-          ? measured?.height || 280
-          : Math.max(420, measured?.height || 560);
-      const zoom = Math.min(
-        1,
-        (width - 36) / nodeWidth,
-        (height - 175) / Math.max(560, nodeHeight),
-      );
-      void flow.setCenter(node.x + nodeWidth / 2, node.y + nodeHeight / 2, {
-        zoom: Math.max(node.size_mode === 'manual' ? 0.1 : 0.5, zoom),
-        duration: 250,
+      // React Flow applies the active editor and measures it after the card
+      // preview. Centering on the old height puts the input under the toolbar.
+      const center = () => {
+        lastLocated.current = key;
+        const measured = flow.getNode(node.id)?.measured;
+        const width = measured?.width || node.width;
+        const height = Math.max(
+          measured?.height || node.height,
+          // Leave room for the first answer when opening a blank conversation.
+          node.type === 'conversation' && node.size_mode !== 'manual' ? 620 : 0,
+        );
+        const zoom = Math.min(
+          1,
+          (window.innerWidth - 36) / width,
+          (window.innerHeight - 175) / height,
+        );
+        void flow.setCenter(node.x + width / 2, node.y + height / 2, {
+          zoom: Math.max(node.size_mode === 'manual' ? 0.1 : 0.5, zoom),
+          duration: 0,
+        });
+      };
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(center);
       });
+      return () => cancelAnimationFrame(frame);
     } else {
       const trace = traces.find((trace) => 'trace:' + trace.task_id === locate.id);
       if (trace) {
@@ -685,16 +765,20 @@ export function Canvas({
       const source = state.nodes.find((n) => n.id === e.source_node_id);
       const target = state.nodes.find((n) => n.id === e.target_node_id);
       const owner = target?.ref_type === 'excerpt' ? collectionOwner.get(target.ref_id) : undefined;
+      const targetId = owner ?? e.target_node_id;
+      const active = activeNode === e.source_node_id || activeNode === targetId;
       const color =
         e.edge_class === 'semantic'
-          ? (linkColors[e.type] ?? '#64a3ae')
+          ? (linkColors[e.type] ?? '#628d80')
           : e.type === 'excerpt_from'
-            ? '#d3a14b'
-            : '#64a3ae';
+            ? '#c39649'
+            : e.type === 'continue_from'
+              ? '#977ac1'
+              : '#54947f';
       return {
         id: e.id,
         source: e.source_node_id,
-        target: owner ?? e.target_node_id,
+        target: targetId,
         sourceHandle:
           !source?.collapsed && e.type === 'excerpt_from'
             ? 'pick:' + target?.ref_id
@@ -712,18 +796,22 @@ export function Canvas({
         interactionWidth: e.edge_class === 'semantic' ? 18 : undefined,
         className: `relation-${e.type}`,
         type: 'default',
-        markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+        markerEnd:
+          e.direction === 'directed'
+            ? { type: MarkerType.ArrowClosed, color, width: 10, height: 10 }
+            : undefined,
         style: {
           stroke: color,
-          strokeWidth: 1.3,
+          strokeWidth: active ? 2.35 : 1.75,
           strokeDasharray:
             (e.edge_class === 'semantic' && !e.confirmed) || e.type === 'generated_from'
-              ? '5 5'
+              ? '6 5'
               : undefined,
         },
-        labelStyle: { fill: 'var(--muted-ink)', fontSize: 10 },
-        labelBgStyle: { fill: 'var(--canvas)' },
-        labelBgPadding: [6, 4] as [number, number],
+        labelStyle: { fill: 'var(--ink)', fontSize: 12, fontWeight: 550 },
+        labelBgStyle: { fill: 'var(--surface)', stroke: color },
+        labelBgPadding: [8, 4] as [number, number],
+        labelBgBorderRadius: 7,
       };
     });
   const traceEdges = traces.flatMap((trace) => {
@@ -965,6 +1053,8 @@ export function Canvas({
   return (
     <CardContentContext.Provider value={renderContent}>
       <ReactFlow
+        className="conversation-board"
+        ariaLabelConfig={boardLabels}
         nodes={nodes}
         edges={[...edges, ...traceEdges]}
         onEdgeClick={(event, edge) => {
@@ -1056,16 +1146,29 @@ export function Canvas({
         panOnDrag={tool === 'hand' || window.matchMedia('(pointer: coarse)').matches ? [0, 1] : [1]}
         proOptions={{ hideAttribution: true }}
       >
-        <Background color="#d5d7dc" gap={24} size={1} />
+        <Background color="var(--muted-ink)" gap={22} size={1} />
         {traceError && (
           <div className="trace-load-error" role="alert">
             {traceError}
           </div>
         )}
-        <Controls showInteractive={false} />
+        <Controls
+          showInteractive={false}
+          aria-label="畫布縮放"
+          orientation="horizontal"
+          fitViewOptions={{ padding: 0.2, maxZoom: 1, duration: 220 }}
+        >
+          <ZoomLevel />
+        </Controls>
         <MiniMap
-          nodeColor={(n) => (n.data.type === 'excerpt' ? '#c4b4dc' : '#9fb7a8')}
-          maskColor="rgba(246,245,241,.75)"
+          nodeColor={(n) => {
+            if (n.id === activeNode) return 'var(--accent)';
+            if (n.data.type === 'excerpt') return '#d3ab66';
+            return n.data.branch ? '#b5a0d3' : '#8db8a7';
+          }}
+          nodeBorderRadius={24}
+          maskColor="var(--canvas)"
+          aria-label="畫布導覽"
           pannable
           zoomable
         />

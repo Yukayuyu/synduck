@@ -8,7 +8,12 @@ import { DEFAULT_BUDGET, type ContextSet } from '@acc/domain';
 import { compileContext } from '@acc/context-compiler';
 import { DemoProvider } from '@acc/model-gateway';
 import { createApp } from '../apps/api/src/app';
-import { thoughtGraph, thoughtPath } from '../apps/web/src/thought-graph';
+import {
+  thoughtGraph,
+  thoughtPath,
+  matchingThoughts,
+  layoutThoughts,
+} from '../apps/web/src/thought-graph';
 
 function source(store: Store, title: string, text: string) {
   const created = store.createConversation(title);
@@ -186,6 +191,79 @@ describe('deliberate thought convergence', () => {
       store.close();
     }
   });
+  it('searches actual questions with attribution, even when a generated branch is renamed', () => {
+    const store = new Store(':memory:');
+    try {
+      const root = source(store, '起點', '如何改善公共空間？');
+      const [branch] = store.createForks({
+        conversation_id: root.conversation.id,
+        branches: [{ request_id: randomUUID(), mode: 'fork', prompt: '待送出的草稿' }],
+      });
+      const draft = thoughtGraph(store.snapshot()).find((t) => t.node.id === branch.node.id)!;
+      expect(draft.preview).toEqual({ label: '分支草稿', text: '待送出的草稿' });
+      store.saveNode({ ...store.renameNode(branch.node.id, '包容性'), created_by: 'ai' });
+      store.appendTurn(branch.conversation.id, 'system', '無障礙設施在 Ａ 區的分布如何？');
+      store.appendTurn(branch.conversation.id, 'human', '還可以增加什麼？');
+      const snapshot = store.snapshot();
+      snapshot.turns.reverse();
+      snapshot.blocks.reverse();
+      snapshot.workspace.settings.excluded_node_ids.push(root.node.id);
+      const graph = thoughtGraph(snapshot);
+      expect(matchingThoughts(graph, root.node.id, ' a 區 ')).toMatchObject([
+        {
+          preview: { label: 'AI 提問', text: '無障礙設施在 Ａ 區的分布如何？' },
+          parents: [root.node.id],
+        },
+      ]);
+      expect(matchingThoughts(graph, '', '公共空間')).toMatchObject([
+        {
+          preview: { label: '你的提問' },
+        },
+      ]);
+      expect(matchingThoughts(graph, '', '草稿')).toHaveLength(0);
+      expect(matchingThoughts(graph, 'unrelated-topic', '包容性')).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+  it('avoids routing a long merge through another card and keeps filtered edges honest', () => {
+    const store = new Store(':memory:');
+    try {
+      const root = source(store, '起點', 'original');
+      const [branch] = store.createForks({
+        conversation_id: root.conversation.id,
+        branches: [{ request_id: randomUUID(), mode: 'fork', prompt: 'branch' }],
+      });
+      const turn = store.appendTurn(branch.conversation.id, 'human', 'branch');
+      const block = store.snapshot().blocks.find((b) => b.turn_id === turn.id)!;
+      const merge = store.mergeSources({
+        request_id: randomUUID(),
+        title: '收束',
+        sources: [
+          root.input,
+          {
+            source_block_id: block.id,
+            source_content_hash: block.content_hash,
+            selector: { type: 'text_range', start_char: 0, end_char: 6, exact: 'branch' },
+          },
+        ],
+      });
+      const graph = thoughtGraph(store.snapshot());
+      const layout = layoutThoughts(graph, false);
+      expect(layout.edges).toHaveLength(3);
+      const long = layout.edges.find((e) => e.from === root.node.id && e.to === merge.node.id)!;
+      expect(long.path).toContain('Q');
+      const filtered = layoutThoughts(
+        graph.filter((t) => t.node.id !== branch.node.id),
+        false,
+      );
+      expect(filtered.edges).toMatchObject([{ from: root.node.id, to: merge.node.id }]);
+      expect(filtered.width).toBeLessThan(layout.width);
+      expect(filtered.edges[0].path).not.toContain('Q');
+    } finally {
+      store.close();
+    }
+  });
   it('keeps semantic links out of ancestry and handles a diamond without duplicate ancestors', () => {
     const store = new Store(':memory:');
     try {
@@ -230,6 +308,29 @@ describe('deliberate thought convergence', () => {
         new Set([a.node.id, b.node.id, c.node.id, merge.node.id]),
       );
       expect(graph.find((t) => t.node.id === unrelated.node.id)?.topic).toBe(unrelated.node.id);
+      for (const vertical of [false, true]) {
+        const layout = layoutThoughts(graph, vertical);
+        const along = vertical ? 'y' : 'x',
+          across = vertical ? 'x' : 'y';
+        const root = layout.positions.get(a.node.id)!;
+        const left = layout.positions.get(b.node.id)!;
+        const right = layout.positions.get(c.node.id)!;
+        const end = layout.positions.get(merge.node.id)!;
+        expect(root[along]).toBeLessThan(left[along]);
+        expect(left[along]).toBe(right[along]);
+        expect(end[along]).toBeGreaterThan(right[along]);
+        expect(root[across]).toBe((left[across] + right[across]) / 2);
+        expect(root[across]).toBe(end[across]);
+        expect(layout.positions.get(unrelated.node.id)![across]).toBeGreaterThan(
+          Math.max(left[across], right[across]),
+        );
+        expect(layout.edges).toHaveLength(4);
+        const filtered = layoutThoughts(
+          graph.filter((t) => [a.node.id, merge.node.id].includes(t.node.id)),
+          vertical,
+        );
+        expect(filtered.edges).toHaveLength(0);
+      }
     } finally {
       store.close();
     }

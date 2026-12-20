@@ -345,8 +345,49 @@ export function validateProject(raw: unknown): { project: ProjectFile; warnings:
     for (const item of pkg.items) {
       const node = nodes.get(item.node_id);
       const block = blocks.get(item.source_block_id);
-      if (!node || !block || item.compressed)
-        invalid('输入包包含缺失来源或当前版本不支持的压缩内容。');
+      if (!node || !block) invalid('输入包包含缺失来源。');
+      if (item.compressed) {
+        // Summaries live on a backing turn. Validate against the immutable
+        // package used to produce it, even if it has since been discarded.
+        const summary = ConversationSummarySchema.safeParse(block.structured_data?.summary).data;
+        const turn = block.turn_id && turns.get(block.turn_id);
+        if (
+          !summary ||
+          !turn ||
+          turn.actor !== 'assistant' ||
+          turn.status !== 'complete' ||
+          turn.input_context_set_id !== 'summary-' + summary.request_id ||
+          node.ref_type !== 'conversation' ||
+          node.ref_id !== summary.conversation_id ||
+          item.thread_id !== node.ref_id ||
+          item.actor !== 'assistant' ||
+          item.source_type !== 'content_block' ||
+          item.source_id !== block.id ||
+          item.content !== block.text_content ||
+          hashText(item.content) !== item.content_hash ||
+          ctx.excluded_node_ids.includes(node.id)
+        )
+          invalid('摘要来源不一致。');
+        const input = packages.get(turn.input_context_set_id!);
+        if (
+          !input ||
+          !input.items.length ||
+          input.items.length !== summary.source_block_ids.length ||
+          input.items.length !== item.summarized_block_ids?.length ||
+          item.sequence !== Math.min(...input.items.map((i) => i.sequence ?? 0)) ||
+          input.items.some(
+            (source, index) =>
+              source.compressed ||
+              source.node_id !== node.id ||
+              source.source_block_id !== summary.source_block_ids[index] ||
+              source.source_block_id !== item.summarized_block_ids?.[index] ||
+              blocks.get(source.source_block_id)?.content_hash !==
+                summary.source_content_hashes[index],
+          )
+        )
+          invalid('摘要与原始输入不一致。');
+        continue;
+      }
       if (item.source_type === 'excerpt') {
         const e = excerpts.get(item.source_id);
         if (

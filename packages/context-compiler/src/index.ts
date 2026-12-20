@@ -4,6 +4,7 @@ import {
   ContextPackageSchema,
   ContextSetSchema,
   modelInput,
+  networkStep,
   collectionSources,
   excerptMemo,
   ExcerptMemoMetadataSchema,
@@ -50,6 +51,7 @@ export function excludedSources(snapshot: GraphSnapshot, excludedNodeIds: string
   const nodes = new Set([...excludedNodeIds, ...deletedNodes]);
   const blocks = new Set<string>();
   const derivedBlocks = new Set<string>();
+  if (nodes.size === 0) return { nodes, blocks, derivedBlocks, deletedNodes };
   const memoHistory = new Map<string, string[]>();
   for (const block of snapshot.blocks) {
     if (!block.structured_data?.excerpt_memo) continue;
@@ -85,9 +87,24 @@ export function excludedSources(snapshot: GraphSnapshot, excludedNodeIds: string
       const pkg = snapshot.packages?.find(
         (pkg) => pkg.context_set_id === turn.input_context_set_id,
       );
-      if (!pkg?.items.some((item) => blocks.has(item.source_block_id) || nodes.has(item.node_id)))
+      const step = networkStep(turn.input_context_set_id);
+      const questionExcluded =
+        step &&
+        snapshot.blocks.some(
+          (block) => block.turn_id === turn.parent_turn_id && blocks.has(block.id),
+        );
+      if (
+        !questionExcluded &&
+        !pkg?.items.some((item) => blocks.has(item.source_block_id) || nodes.has(item.node_id))
+      )
         continue;
-      for (const block of snapshot.blocks.filter((block) => block.turn_id === turn.id)) {
+      // The planner writes the follow-up question, so hiding its source must
+      // also hide that question, even if the branch itself never finished.
+      for (const block of snapshot.blocks.filter(
+        (block) =>
+          block.turn_id === turn.id ||
+          (step?.stage === 'branch' && block.turn_id === turn.parent_turn_id),
+      )) {
         if (!blocks.has(block.id)) {
           blocks.add(block.id);
           derivedBlocks.add(block.id);
@@ -314,6 +331,26 @@ export function compileContext(snapshot: GraphSnapshot, raw: ContextSet): Contex
   if (origin) add(origin.id, 'branch_origin');
   const links = new Map<string, NonNullable<ContextItem['link']>>();
   const forkSources = new Map<string, Set<string>>();
+  // A synthesis needs the original question alongside the exact answer
+  // excerpts. Keep it a normal, excludable source with its own block ID.
+  const step = networkStep(set.id);
+  if (step?.stage === 'synthesis') {
+    const plan = snapshot.turns.find(
+      (turn) => turn.input_context_set_id === `network-${step.request_id}-planning`,
+    );
+    const question = snapshot.blocks.find((block) => block.turn_id === plan?.parent_turn_id);
+    const parent = snapshot.nodes.find(
+      (node) => node.ref_type === 'conversation' && node.ref_id === plan?.conversation_id,
+    );
+    if (!parent || !question || blockedBlocks.has(question.id)) {
+      blocked = true;
+      diagnostics.push('找不到可使用的原始問題。');
+    } else {
+      forkSources.set(parent.id, new Set([question.id]));
+      explicitNodes.add(parent.id);
+      add(parent.id, 'branch_origin');
+    }
+  }
   if (conversation?.fork_origin) {
     for (const blockId of conversation.fork_origin.source_block_ids) {
       const block = blockById.get(blockId);

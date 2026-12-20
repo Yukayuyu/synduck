@@ -3,6 +3,7 @@ import {
   ANSWER_INSTRUCTIONS,
   DomainError,
   modelInput,
+  networkStep,
   answerJsonSchema,
   SUMMARY_PROMPT,
   BRAINSTORM_MARKER,
@@ -49,6 +50,52 @@ export class DemoProvider implements ModelProvider {
   readonly name = 'demo';
   readonly model = 'offline-demo-v1';
   async generate(pkg: ContextPackage, onDraft?: (text: string) => void, signal?: AbortSignal) {
+    const step = networkStep(pkg.context_set_id);
+    if (step) {
+      const label = '【本地演示 · 未調用 AI】';
+      const examples = [
+        [
+          '目標與衡量',
+          '要怎麼判斷這個想法有效？',
+          '先記錄現況，再選一個可比較的指標。例如比較改動前後，完成同一件事所需的時間。',
+        ],
+        [
+          '風險與反例',
+          '什麼情況可能讓原本的判斷失效？',
+          '平均值可能掩蓋少數人的困難。單獨觀察最容易受影響的群體，也要記錄失敗的案例。',
+        ],
+        [
+          '最小實驗',
+          '如何用最小的代價驗證假設？',
+          '選一個能隨時復原的小範圍，讓兩組人分別嘗試原方案與新方案，再比較結果。',
+        ],
+      ];
+      const planning = step.stage === 'planning';
+      const index = Number(pkg.context_set_id.slice(-1));
+      const count = Number(/^Propose exactly ([23])/.exec(pkg.current_prompt)?.[1] ?? 2);
+      const ideas = examples.slice(0, count).map(([title, prompt]) => ({
+        type: 'idea',
+        title,
+        prompt,
+        reason: '固定的演示問題。',
+        source_ids: [],
+      }));
+      const result = planning
+        ? `這次從${ideas.map((i) => i.title).join('、')}分別探討，再綜合回答。`
+        : step.stage === 'branch'
+          ? examples[index][2]
+          : '先設定可衡量的目標，再做一輪小規模對照。只有在整體有改善，且受影響群體沒有更難完成任務時，再考慮擴大。';
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      signal?.throwIfAborted();
+      return validateAnswer(
+        {
+          answer: `${label}\n\n${result}`,
+          used_source_ids: [],
+          suggested_graph_updates: planning ? ideas : [],
+        },
+        pkg,
+      );
+    }
     // Demo mode cannot summarize. It stores clearly labelled openings of each
     // message so the workflow can be tried without pretending to be a model.
     if (pkg.current_prompt.startsWith(BRAINSTORM_MARKER)) {

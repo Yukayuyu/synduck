@@ -5,6 +5,7 @@ test('phone layout supports conversation, context inspection, touch selection, p
   page,
 }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: '畫布模式', exact: true }).click();
   const tabs = page.getByRole('navigation', { name: '工作區分頁' });
   await expect(tabs).toBeVisible();
   await page.getByRole('button', { name: '新建对话', exact: true }).last().tap();

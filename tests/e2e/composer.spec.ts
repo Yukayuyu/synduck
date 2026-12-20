@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test('Enter sends and empties the box at once; Shift+Enter adds a line', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: '畫布模式', exact: true }).click();
   await page.getByRole('button', { name: '新建对话', exact: true }).last().click();
   // A new conversation needs no name: it opens ready for the first question.
   const card = page.locator('.react-flow__node').filter({ has: page.locator(':focus') });
@@ -33,6 +34,7 @@ test('Enter sends and empties the box at once; Shift+Enter adds a line', async (
 
 test('puts the question back when sending fails before it starts', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: '畫布模式', exact: true }).click();
   await page.getByRole('button', { name: '新建对话', exact: true }).last().click();
   const input = page.getByLabel('你的问题', { exact: true });
   await page.route('**/api/send', (route) =>

@@ -102,6 +102,7 @@ export async function packagePortable(target: ReleaseTarget) {
   );
   for (const name of [
     'macos.md',
+    'releases/0.19.0.md',
     'setup.md',
     'windows-ios.md',
     'local-runtime-updates.md',
@@ -151,6 +152,7 @@ export async function packagePortable(target: ReleaseTarget) {
           ![
             'index.html',
             'icon.svg',
+            'pond.svg',
             'icon-180.png',
             'icon-192.png',
             'icon-512.png',

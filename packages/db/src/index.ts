@@ -48,6 +48,7 @@ import {
   type Answer,
   type AppSnapshot,
 } from '@acc/domain';
+import { cardSize, planColumn, vacantPosition, visibleCards } from './flow-layout';
 
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
@@ -339,13 +340,12 @@ export class Store {
           409,
         );
       if ((node.visibility === 'hidden') === deleted) return node;
+      const members = snapshot.excerpts.find((e) => e.id === node.ref_id)?.collection_source_ids;
       const position = deleted
         ? { x: node.x, y: node.y }
-        : this.vacantPosition(
-            node.x,
-            node.y,
-            Math.max(node.width, 360),
-            Math.max(node.height, node.type === 'conversation' ? 650 : 420),
+        : vacantPosition(
+            visibleCards(snapshot).filter((n) => !members?.includes(n.ref_id)),
+            node,
           );
       const updated = {
         ...node,
@@ -354,6 +354,7 @@ export class Store {
         updated_at: now(),
       };
       this.saveNode(updated);
+      if (deleted && members) this.placeRevealedExcerpts(members);
       this.bump();
       return updated;
     });
@@ -435,37 +436,18 @@ export class Store {
       this.put('context_packages', { ...p, id: p.package_id }, { context_set_id: v.id });
     });
   }
-  private vacantPosition(x: number, y: number, width: number, height: number) {
-    // Place only the new card. Existing user positions are never rearranged.
-    const occupied = this.snapshot().nodes.filter((node) => node.visibility !== 'hidden');
-    let collision: CanvasNode | undefined;
-    while (
-      (collision = occupied.find(
-        (node) =>
-          x < node.x + Math.max(node.width, 360) + 60 &&
-          x + width + 60 > node.x &&
-          y <
-            node.y +
-              (node.ref_type === 'conversation' ? Math.max(node.height, 650) : node.height) +
-              60 &&
-          y + height + 60 > node.y,
-      ))
-    ) {
-      const next =
-        collision.y +
-        (collision.ref_type === 'conversation'
-          ? Math.max(collision.height, 650)
-          : collision.height) +
-        80;
-      if (!Number.isFinite(next) || next <= y)
-        throw new DomainError(
-          'invalid_position',
-          '此位置無法放置新卡片，請移到畫布其他位置。',
-          400,
-        );
-      y = next;
+  private placeRevealedExcerpts(ids: string[]) {
+    // A collection member's old location may have been reused while it was grouped.
+    const revealed = new Set(ids);
+    const cards = visibleCards(this.snapshot());
+    const occupied = cards.filter((n) => !revealed.has(n.ref_id));
+    for (const card of cards) {
+      if (!revealed.has(card.ref_id)) continue;
+      const position = vacantPosition(occupied, card);
+      const placed = { ...card, ...position };
+      if (placed.y !== card.y) this.saveNode({ ...placed, updated_at: now() });
+      occupied.push(placed);
     }
-    return { x, y };
   }
   private createNode(
     type: CanvasNode['type'],
@@ -475,9 +457,9 @@ export class Store {
     y: number,
     dimensions?: { width: number; height: number },
   ) {
-    const height = dimensions?.height ?? (type === 'conversation' ? 650 : 420);
-    const width = dimensions?.width ?? (type === 'conversation' ? 420 : 280);
-    ({ x, y } = this.vacantPosition(x, y, width, height));
+    const { width, height } =
+      dimensions ?? (type === 'conversation' ? cardSize.conversation : cardSize.excerpt);
+    ({ x, y } = vacantPosition(visibleCards(this.snapshot()), { type, x, y, width, height }));
     const at = now();
     const n: CanvasNode = {
       id: id(),
@@ -554,7 +536,7 @@ export class Store {
       return { conversation: c, node };
     });
   }
-  createExcerpt(input: z.input<typeof CreateExcerptSchema>) {
+  createExcerpt(input: z.input<typeof CreateExcerptSchema>, position?: { x: number; y: number }) {
     const request = CreateExcerptSchema.parse(input);
     return this.transaction(() => {
       const s = this.snapshot();
@@ -597,16 +579,8 @@ export class Store {
         };
       }
       this.saveExcerpt(excerpt);
-      const siblings = s.edges.filter(
-        (e) => e.source_node_id === sourceNode.id && e.type === 'excerpt_from',
-      ).length;
-      const node = this.createNode(
-        'excerpt',
-        excerpt.id,
-        excerpt.title,
-        sourceNode.x + 460,
-        sourceNode.y + siblings * 740,
-      );
+      const { x, y } = position ?? planColumn(s, [sourceNode], 'excerpt')[0];
+      const node = this.createNode('excerpt', excerpt.id, excerpt.title, x, y);
       this.structural(sourceNode.id, node.id, 'excerpt_from');
       const branch = request.branch ? this.branchExcerpt(excerpt.id) : null;
       this.bump();
@@ -683,13 +657,11 @@ export class Store {
       if (!excerpt || !node) throw new DomainError('missing_excerpt', '找不到摘录', 404);
       if (node.visibility === 'hidden')
         throw new DomainError('deleted_node', '請先還原摘錄卡片，再建立分支。', 409);
-      const branches = s.edges.filter(
-        (e) => e.source_node_id === node.id && e.type === 'branch_from',
-      ).length;
-      const result = this.createConversation(`分支 · ${excerpt.title.slice(0, 45)}`, excerpt, {
-        x: node.x + 460,
-        y: node.y + branches * 740,
-      });
+      const result = this.createConversation(
+        `分支 · ${excerpt.title.slice(0, 45)}`,
+        excerpt,
+        planColumn(s, [node], 'conversation')[0],
+      );
       this.structural(node.id, result.node.id, 'branch_from');
       return result;
     });
@@ -718,13 +690,19 @@ export class Store {
         request.sources.length
       )
         throw new DomainError('duplicate_source', '請選擇不同的來源。');
-      for (const source of request.sources) {
+      const origins = request.sources.map((source) => {
         const block = snapshot.blocks.find((b) => b.id === source.source_block_id);
         const turn = snapshot.turns.find((t) => t.id === block?.turn_id);
         if (turn && turn.status !== 'complete')
           throw new DomainError('source_incomplete', '請等來源內容完成，再建立匯流。', 409);
-      }
-      const first = this.createExcerpt({ ...request.sources[0], branch: false });
+        const node = sourceNodeForTurn(snapshot.nodes, turn, snapshot.turns);
+        if (!node) throw new DomainError('missing_source', '来源对话不存在', 404);
+        return node;
+      });
+      const first = this.createExcerpt(
+        { ...request.sources[0], branch: false },
+        planColumn(snapshot, origins, 'excerpt')[0],
+      );
       for (const source of request.sources.slice(1))
         this.addToCollection(first.excerpt.id, { ...source, branch: false });
       const result = this.branchExcerpt(first.excerpt.id);
@@ -778,10 +756,14 @@ export class Store {
       ];
       if (sourceBlocks.length > 2000 || sourceExcerpts.length > 200)
         throw new DomainError('fork_too_large', '背景过多，请先摘录需要的部分再分支。');
-      return request.branches.map((entry, index) => {
-        const existing = this.snapshot().conversations.find(
-          (c) => c.fork_origin?.request_id === entry.request_id,
-        );
+      const branches = request.branches.map((entry) => ({
+        entry,
+        existing: s.conversations.find((c) => c.fork_origin?.request_id === entry.request_id),
+      }));
+      const pending = branches.filter(({ existing }) => !existing).length;
+      const positions = pending ? planColumn(s, [parentNode], 'conversation', pending) : [];
+      let index = 0;
+      return branches.map(({ entry, existing }) => {
         if (existing) {
           if (
             existing.fork_origin?.conversation_id !== parent.id ||
@@ -796,10 +778,11 @@ export class Store {
             throw new DomainError('deleted_node', '分支已删除，请先还原。', 409);
           return { conversation: existing, node };
         }
-        const created = this.createConversation(entry.prompt.slice(0, 48), undefined, {
-          x: parentNode.x + 600,
-          y: parentNode.y + index * 820,
-        });
+        const created = this.createConversation(
+          entry.prompt.slice(0, 48),
+          undefined,
+          positions[index++],
+        );
         const conversation: Conversation = {
           ...created.conversation,
           fork_origin: {
@@ -872,13 +855,14 @@ export class Store {
         throw new DomainError('empty_collection', '请至少保留一处摘录，或删除整个汇合点。');
       const excerpt = { ...anchor, collection_source_ids: ids.filter((id) => id !== sourceId) };
       this.saveExcerpt(excerpt);
+      if (sourceId !== anchor.id) this.placeRevealedExcerpts([sourceId]);
       this.bump();
       return { excerpt, node };
     });
   }
   appendTurn(
     conversationId: string,
-    actor: 'human' | 'assistant',
+    actor: 'human' | 'assistant' | 'system',
     text: string | null,
     options?: { context: string; provider: string; model: string },
   ) {
@@ -927,7 +911,12 @@ export class Store {
     this.saveBlock(b);
     return b;
   }
-  beginAnswer(contextId: string, provider: string, model: string) {
+  beginAnswer(
+    contextId: string,
+    provider: string,
+    model: string,
+    message?: { actor: 'human' | 'system'; text: string },
+  ) {
     return this.transaction(() => {
       const s = this.snapshot();
       const set = s.context_sets.find((c) => c.id === contextId);
@@ -948,12 +937,15 @@ export class Store {
         (n) => n.ref_type === 'conversation' && n.ref_id === set.conversation_id,
       );
       // An unnamed conversation is named after its first question.
-      const named = set.prompt_text.replace(/\s+/g, ' ').trim().slice(0, 40);
+      // Workflow instructions remain inspectable in the package. The thread
+      // shows the original question and identifies generated follow-ups.
+      const question = message?.text ?? set.prompt_text;
+      const named = question.replace(/\s+/g, ' ').trim().slice(0, 40);
       const rename =
         conversation?.title === UNTITLED_CONVERSATION &&
         named.length > 0 &&
         !s.turns.some((t) => t.conversation_id === set.conversation_id);
-      this.appendTurn(set.conversation_id, 'human', set.prompt_text);
+      this.appendTurn(set.conversation_id, message?.actor ?? 'human', question);
       if (rename && conversation) {
         const current = this.snapshot().conversations.find((c) => c.id === conversation.id)!;
         this.saveConversation({ ...current, title: named });
